@@ -25,6 +25,7 @@ import { describeAutoUpdate, updateClientNow } from "../src/updater/auto-update.
 import { managerHome } from "../src/updater/platform.js";
 import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
 import { activeServers } from "../src/updater/runtime.js";
+import { startDueReaUpdate } from "../src/rea/index.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -868,6 +869,8 @@ if (normalizedReport) {
 startWatcher();
 void startWindow();
 if (!testContext) {
+  // No-op with zero network or process cost while REA is disabled, unmanaged, pinned or checked today.
+  try { startDueReaUpdate({ stateDir, isBusy: () => hubWindow.isBusy() }); } catch { /* REA is optional and never blocks startup */ }
   // The update runs as its own program and leaves its result in a small file.
   const startUpdate = createUpdateStarter({ stateBase: stateDir });
   const updateAgentApps = () => {

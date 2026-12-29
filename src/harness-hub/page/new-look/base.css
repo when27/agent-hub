@@ -95,6 +95,13 @@ body {
   user-select: none;
 }
 
+.provider-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  overflow: visible;
+}
+
 /* Badges */
 
 .badge {

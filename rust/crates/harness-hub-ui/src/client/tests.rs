@@ -1866,10 +1866,17 @@ fn request_timeouts_cover_the_js_server_deadlines() {
         Request::CheckUpdate,
         Request::Restart,
         Request::Manager,
+        Request::Rea { refresh: false },
+        Request::ReaIdentify {
+            file_path: "C:/work/sample.bin".to_owned(),
+        },
     ] {
-        assert_eq!(timeouts.for_request(request), ACTION_REQUEST_TIMEOUT);
+        assert_eq!(
+            timeouts.for_request(request.clone()),
+            ACTION_REQUEST_TIMEOUT
+        );
         assert!(
-            timeouts.for_request(request) > Duration::from_secs(15),
+            timeouts.for_request(request.clone()) > Duration::from_secs(15),
             "{request:?} must outlive the 15-second discovery and update check deadline"
         );
     }
@@ -1885,6 +1892,13 @@ fn request_timeouts_cover_the_js_server_deadlines() {
         timeouts.for_request(Request::ClientUpdate("claude")),
         UPDATE_REQUEST_TIMEOUT
     );
+    assert_eq!(
+        timeouts.for_request(Request::ReaAction {
+            body: serde_json::json!({ "action": "check" }),
+        }),
+        REA_ACTION_TIMEOUT
+    );
+    assert_eq!(REA_ACTION_TIMEOUT, Duration::from_secs(16 * 60));
     assert!(
         timeouts.for_request(Request::Update) > Duration::from_secs(15 * 60 + 22),
         "update runs a 15-minute updater subprocess before restarting"
@@ -2127,7 +2141,7 @@ fn page_requests_send_the_expected_routes_methods_and_auth_headers() {
         (Request::Manager, serde_json::json!({ "ok": true })),
     ];
     for (request, expected) in cases {
-        handle.send(ClientCommand::Request(request));
+        handle.send(ClientCommand::Request(request.clone()));
         match wait_event(&handle, EVENT_TIMEOUT) {
             ClientEvent::Response {
                 request: got,
@@ -2684,7 +2698,7 @@ fn slow_long_requests_outlive_the_short_page_timeout() {
         ),
     ];
     for (request, expected) in cases {
-        handle.send(ClientCommand::Request(request));
+        handle.send(ClientCommand::Request(request.clone()));
         assert_eq!(
             wait_event(&handle, EVENT_TIMEOUT),
             ClientEvent::Response {

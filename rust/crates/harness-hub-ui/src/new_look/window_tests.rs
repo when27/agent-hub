@@ -841,7 +841,7 @@ fn update_and_restart_warn_first_while_the_terminal_runs() {
         time += 0.1;
         let _ = take_requested_commands(&mut commands);
 
-        window.app.request(request);
+        window.app.request(request.clone());
         assert!(window.app.test_is_leaving_asked());
         assert_eq!(window.app.busy(), None);
         // The first frame only measures the dialog.
@@ -868,7 +868,7 @@ fn update_and_restart_warn_first_while_the_terminal_runs() {
         assert_eq!(state.lock().unwrap().stop_calls, 0);
         assert!(take_requested_commands(&mut commands).is_empty());
 
-        window.app.request(request);
+        window.app.request(request.clone());
         assert!(window.app.test_is_leaving_asked());
         click_app_exact(&mut window, &ctx, &mut time, "Continue");
         assert!(!window.app.test_is_leaving_asked());
@@ -979,9 +979,13 @@ fn a_list_that_could_not_be_read_can_be_asked_for_again() {
         click_app_exact(&mut window, &ctx, &mut time, page);
         assert!(take_requested_commands(&mut commands).contains(&request));
         let result = Err("No answer.".to_owned());
-        window
-            .app
-            .handle_event(ClientEvent::Response { request, result }, 0.0);
+        window.app.handle_event(
+            ClientEvent::Response {
+                request: request.clone(),
+                result,
+            },
+            0.0,
+        );
         let texts = frame_text_centers(&mut window, &ctx, &mut time);
         let texts: Vec<_> = texts.into_iter().map(|(text, _)| text).collect();
         let problem = format!("Could not list the {}: No answer.", page.to_lowercase());

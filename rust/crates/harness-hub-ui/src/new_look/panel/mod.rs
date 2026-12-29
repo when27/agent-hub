@@ -87,6 +87,8 @@ pub struct Facts<'a> {
     pub call: Option<&'a Call>,
     /// Whether the user moved the card.
     pub is_moved: bool,
+    /// The brand icon of the model or agent of the card, when any is known.
+    pub provider: Option<super::provider_icons::Provider>,
 }
 
 /// What the user did in the panel, until it shows something else.
@@ -219,13 +221,38 @@ impl Panel {
         let role_width = state_left - HEADING_GAP - text.x;
         let role = layout(&painter, content.role_label, STRONG, look.fg, role_width, 1);
         paint_text(&painter, text, role);
-        let line_width = head.right() - SIDE - text.x;
-        let line = layout(&painter, &content.line, SMALL, look.fg3, line_width, 1);
+        let line_y = head.top() + LINE_Y;
+        let mut line_x = text.x;
+        let mut line_width = head.right() - SIDE - text.x;
+        if let Some(provider) = facts.provider {
+            let icon_size = 14.0;
+            let icon_rect = Rect::from_min_size(
+                pos2(line_x, line_y + (SMALL.line - icon_size) / 2.0),
+                Vec2::splat(icon_size),
+            );
+            super::provider_icons::paint_provider_icon(
+                &painter,
+                icon_rect,
+                provider,
+                look.raised,
+                look.fg,
+            );
+            line_x += icon_size + 5.0;
+            line_width -= icon_size + 5.0;
+        }
+        let line = layout(
+            &painter,
+            &content.line,
+            SMALL,
+            look.fg3,
+            line_width.max(1.0),
+            1,
+        );
         let is_cut = line.elided;
-        paint_text(&painter, pos2(text.x, head.top() + LINE_Y), line);
+        paint_text(&painter, pos2(line_x, line_y), line);
 
         let place = Rect::from_min_max(
-            pos2(text.x, head.top() + LINE_Y),
+            pos2(line_x, line_y),
             pos2(head.right() - SIDE, head.bottom()),
         );
         let spoken = super::badge::joined(&[content.role_label, &content.word, &content.line]);

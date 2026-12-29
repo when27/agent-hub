@@ -24,6 +24,7 @@ import { SIDEBAR_STATES, sidebarFor } from "./frame-model.js";
 import { DetailsPanel } from "./panel.js";
 import { PluginsPage } from "./plugins.js";
 import { PresetsPage } from "./presets.js";
+import { ReaPage, reaActionFeedback } from "./rea.js";
 import { SettingsPage } from "./settings.js";
 import { byId, ChatList } from "./sidebar.js";
 import { SkillsPage } from "./skills.js";
@@ -37,6 +38,7 @@ const PAGE_TITLES = {
   plugins: "Plugins",
   skills: "Skills",
   tools: "Tools",
+  rea: "REA",
   changelog: "Changelog",
   settings: "Settings",
 };
@@ -55,6 +57,7 @@ const liveRegion = byId("live-region");
 const noteEl = byId("note");
 const updateBtn = byId("update-btn");
 const managerBtn = byId("open-manager");
+const refreshBtn = byId("refresh-btn");
 const shortcuts = byId("shortcuts");
 
 const state = createState();
@@ -62,6 +65,17 @@ let templates = [];
 let isLoadingPipeline = false;
 const changelog = { version: "", markdown: "", isLoading: false, error: "" };
 const plugins = { data: null, isLoading: false, error: "" };
+const rea = {
+  data: null,
+  isLoading: false,
+  error: "",
+  busy: "",
+  actionNote: "",
+  actionError: "",
+  identify: null,
+  identifyBusy: false,
+  identifyError: "",
+};
 const collapsedIds = new Set();
 const marks = createCardMarks();
 const contextMenu = new TeamMenu();
@@ -79,6 +93,9 @@ let syncing = false; // between "hello" and "synced" the page knows only part of
 let retryDelayMs = RETRY_BASE_MS;
 let retryTimer = null;
 let streamAborted = false;
+let streamController = null;
+let streamSyncedResolve = null;
+let isRefreshing = false;
 let lastBounds = "";
 
 // Settings
@@ -126,6 +143,7 @@ const presetsPage = new PresetsPage({
   onSave: (values) => void saveSettings(values),
   onRefreshModels: () => void loadModels(true),
   onRefreshRuns: () => void loadPipeline(),
+  onCopy: (text) => void copyText(text),
 });
 const pluginsPage = new PluginsPage({ onRefresh: () => void loadPlugins(true) });
 // As in the native window, see shell/app.rs.
@@ -142,6 +160,12 @@ const skillsPage = new SkillsPage({
   onNote: showNote,
 });
 const toolsPage = new ToolsPage({ load: () => getJson("/tools"), onChange: scheduleRender });
+const reaPage = new ReaPage({
+  onRefresh: () => void loadRea(true),
+  onAction: (payload) => void runReaAction(payload),
+  onIdentify: (filePath) => void runReaIdentify(filePath),
+  onCopy: (text) => void copyText(text),
+});
 const changelogPage = new ChangelogPage({ onRetry: () => void loadChangelog() });
 const settingsPage = new SettingsPage({
   onSave: (values) => void saveSettings(values),
@@ -402,6 +426,55 @@ async function loadPlugins(isFresh) {
   scheduleRender();
 }
 
+/** The REA integration status. `isFresh` asks the installed launcher for current capabilities. */
+async function loadRea(isFresh) {
+  if (rea.isLoading) return;
+  rea.isLoading = true;
+  scheduleRender();
+  try {
+    rea.data = await getJson(isFresh ? "/rea?refresh=1" : "/rea");
+    rea.error = "";
+  } catch (error) {
+    rea.error = error.message;
+  }
+  rea.isLoading = false;
+  scheduleRender();
+}
+
+async function runReaAction(payload) {
+  if (rea.busy) return;
+  rea.busy = payload?.action || "action";
+  rea.actionNote = "";
+  rea.actionError = "";
+  scheduleRender();
+  try {
+    const answer = await postJson("/rea/action", payload);
+    const feedback = reaActionFeedback(answer, payload?.action);
+    if (feedback.isError) rea.actionError = feedback.text;
+    else rea.actionNote = feedback.text;
+  } catch (error) {
+    rea.actionError = error.message;
+  }
+  rea.busy = "";
+  scheduleRender();
+  await loadRea(true);
+}
+
+async function runReaIdentify(filePath) {
+  if (rea.identifyBusy) return;
+  rea.identifyBusy = true;
+  rea.identifyError = "";
+  scheduleRender();
+  try {
+    rea.identify = await postJson("/rea/identify", { filePath });
+  } catch (error) {
+    rea.identifyError = error.message;
+  }
+  rea.identifyBusy = false;
+  scheduleRender();
+  await loadRea(false);
+}
+
 /** A line in the top bar about something the user just did. It goes away by itself unless `stays` is set. */
 function showNote(text, { stays = false } = {}) {
   clearTimeout(noteTimer);
@@ -437,6 +510,7 @@ function hideClosedNote() {
 function setOffline(value) {
   if (value && !isOffline) liveRegion.textContent = OFFLINE_NOTE;
   isOffline = value;
+  if (value) streamSyncedResolve?.(false);
   renderNote();
 }
 
@@ -586,6 +660,7 @@ function flushRender() {
   if (activePage === "plugins") pluginsPage.render({ ...plugins, openHarnesses: state.openHarnesses });
   if (activePage === "skills") skillsPage.render();
   if (activePage === "tools") toolsPage.render();
+  if (activePage === "rea") reaPage.render({ ...rea });
   if (activePage === "changelog") changelogPage.render(changelog);
   if (activePage === "settings") {
     settingsPage.render({
@@ -629,6 +704,7 @@ function setPage(page) {
   if (page === "plugins") void loadPlugins(false);
   if (page === "skills") void skillsPage.refresh();
   if (page === "tools") void toolsPage.refresh();
+  if (page === "rea") void loadRea(false);
   if (page === "changelog" && !changelog.markdown) void loadChangelog();
 }
 
@@ -650,6 +726,10 @@ function nextSidebar() {
 
 function closeWindow() {
   streamAborted = true;
+  streamController?.abort();
+  streamController = null;
+  streamSyncedResolve?.(false);
+  streamSyncedResolve = null;
   clearTimeout(retryTimer);
   window.close(); // a browser that opened the page itself ignores it
 }
@@ -665,7 +745,11 @@ function handleMessage(message) {
     syncing = true;
     busy = "";
   }
-  if (result.kind === "synced") syncing = false;
+  if (result.kind === "synced") {
+    syncing = false;
+    streamSyncedResolve?.(true);
+    streamSyncedResolve = null;
+  }
   if (result.changed) scheduleRender();
 }
 
@@ -681,29 +765,86 @@ function handleLine(line) {
 async function connectStream() {
   retryTimer = null;
   if (streamAborted) return;
+  const controller = new AbortController();
+  streamController = controller;
   try {
-    const response = await fetch("/stream", { cache: "no-store" });
+    const response = await fetch("/stream", { cache: "no-store", signal: controller.signal });
     if (response.status === 410) return closeWindow(); // The hub is closing.
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
     setOffline(false);
     retryDelayMs = RETRY_BASE_MS;
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let rest = "";
-    while (!streamAborted) {
+    while (!streamAborted && !controller.signal.aborted) {
       const { value, done } = await reader.read();
       if (done) break;
       const lines = (rest + value).split("\n");
       rest = lines.pop();
       lines.forEach(handleLine);
     }
-    if (!streamAborted) handleLine(rest);
+    if (!streamAborted && !controller.signal.aborted) handleLine(rest);
   } catch {
     // It tries again below.
   }
-  if (streamAborted || state.closed) return;
+  if (streamAborted || state.closed || controller.signal.aborted) return;
+  if (streamController === controller) streamController = null;
   setOffline(true);
   retryTimer = setTimeout(connectStream, retryDelayMs);
   retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs * 2);
+}
+
+/** Drops the live stream and opens a new one, which sends the current state again. */
+function restartStream() {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  retryDelayMs = RETRY_BASE_MS;
+  streamController?.abort();
+  streamController = null;
+  const synced = new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (streamSyncedResolve === finish) streamSyncedResolve = null;
+      resolve({ ok });
+    };
+    timer = setTimeout(() => finish(false), 1500);
+    streamSyncedResolve = finish;
+  });
+  void connectStream();
+  return synced;
+}
+
+/** The top-bar Refresh button and the R key: reload what the open page shows. */
+async function refreshCurrentPage() {
+  if (isRefreshing) return;
+  isRefreshing = true;
+  refreshBtn.classList.add("is-spinning");
+  try {
+    if (activePage === "canvas") {
+      const { ok } = await restartStream();
+      showNote(ok ? "Refreshed Canvas." : "Could not refresh Canvas.");
+    } else if (activePage === "presets") {
+      await Promise.all([loadModels(true), loadPipeline()]);
+    } else if (activePage === "plugins") {
+      await loadPlugins(true);
+    } else if (activePage === "skills") {
+      await skillsPage.reload();
+    } else if (activePage === "tools") {
+      await toolsPage.refresh();
+    } else if (activePage === "rea") {
+      await loadRea(true);
+    } else if (activePage === "changelog") {
+      await loadChangelog();
+    } else if (activePage === "settings") {
+      await checkForUpdates();
+    }
+  } finally {
+    isRefreshing = false;
+    refreshBtn.classList.remove("is-spinning");
+  }
 }
 
 /** The hub opens the next window where this one is. */
@@ -738,6 +879,7 @@ for (const row of document.querySelectorAll(".page-row[data-page]")) {
 }
 on("open-manager", openManager);
 on("update-btn", () => replaceWindow("update"));
+on("refresh-btn", () => void refreshCurrentPage());
 on("clear-btn", () => clearFinished());
 on("arrange-btn", () => canvas.autoArrange());
 on("fit-btn", () => canvas.fit());
@@ -777,6 +919,7 @@ const CANVAS_KEYS = {
 const KEYS = {
   "?": () => shortcuts.showModal(),
   p: () => setPage("presets"),
+  r: () => void refreshCurrentPage(),
 };
 
 function stepDetails(delta) {

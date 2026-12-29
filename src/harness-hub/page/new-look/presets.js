@@ -7,24 +7,39 @@ import { normalizeLocks } from "../views.js";
 import { List, makeButton } from "./controls.js";
 import { CHOOSE_MS, move, turnMs } from "./motion.js";
 import {
+  buildCustomModelOverride,
   changedCount,
   chooseEffort,
   chooseModel,
+  CUSTOM_AGENTS,
+  CUSTOM_EFFORTS,
+  defaultAgentForRole,
+  filterModelGroups,
+  inferAgentForModel,
   modelCatalog,
   modelChoice,
   modelsNote,
   pipelineSteps,
+  portablePresetJson,
   PRESET_TEXTS,
   presetTeam,
+  providerForChoice,
   reviewState,
   runNote,
   tableTitles,
   teamSentence,
   teamTable,
 } from "./presets-model.js";
+import { makeProviderIcon, providerForModel, syncProviderIcon } from "./provider-icons.js";
 import { byId, fillCrewBadge, make, makeBadge, makeIcon } from "./sidebar.js";
 
 const STEP_WORDS = { done: "Done", working: "Working", failed: "Failed", waiting: "Not yet" };
+const EDGE_GAP_PX = 8;
+let pickerCounter = 0;
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
 
 /** A part of the page that screen readers see as a table, laid out in rows that can break in a narrow window. */
 function makeCell(role, className, text) {
@@ -39,13 +54,19 @@ class ModelChoice {
     this.key = key;
     this.el = make("div", "model-choice");
     const save = (value) => onSave({ [key]: value });
-    this.models = new List("is-model", `${label}: model`, (value) => save(chooseModel(key, value, this.settings, this.catalog)), onLeave);
+    this.models = new ModelPicker({
+      key,
+      label,
+      onPick: (value) => save(chooseModel(key, value, this.settings, this.catalog)),
+      onCustom: (override) => save(override),
+      onLeave,
+    });
     this.efforts = new List("is-effort", `${label}: effort`, (value) => save(chooseEffort(key, value, this.settings)), onLeave);
     this.reset = makeButton("is-icon", "reset");
     this.reset.title = "Back to the default";
     this.reset.setAttribute("aria-label", `${label}: back to the default`);
     this.reset.addEventListener("click", () => {
-      this.models.select.focus(); // this button goes away
+      this.models.button.focus(); // this button goes away
       save(null);
     });
     this.el.append(this.models.el, this.efforts.el, this.reset);
@@ -55,15 +76,316 @@ class ModelChoice {
     this.settings = settings;
     this.catalog = catalog;
     const choice = modelChoice(presetId, this.key, settings, catalog);
-    this.models.show([
-      { value: "", text: choice.defaultText },
-      ...(choice.unknown ? [choice.unknown] : []),
-      ...(choice.hint ? [{ value: "-", text: choice.hint, isOff: true }] : []),
-      ...choice.groups,
-    ], choice.value);
-    this.efforts.show(choice.efforts, choice.effort);
-    this.efforts.el.classList.toggle("hidden", choice.efforts.length === 0);
+    this.models.show(choice, { presetId, settings, catalog });
+    const efforts = choice.unknown
+      ? [
+        { value: "", text: "Default" },
+        ...CUSTOM_EFFORTS.map((level) => ({ value: level, text: level })),
+        ...(choice.effort && !CUSTOM_EFFORTS.includes(choice.effort)
+          ? [{ value: choice.effort, text: choice.effort }]
+          : []),
+      ]
+      : choice.efforts;
+    this.efforts.show(efforts, choice.effort);
+    this.efforts.el.classList.toggle("hidden", efforts.length === 0);
     this.reset.classList.toggle("hidden", choice.value === "");
+  }
+}
+
+/** A model list that opens a searchable popover, offers custom model IDs and shows provider brand icons. */
+class ModelPicker {
+  constructor({ key, label, onPick, onCustom, onLeave }) {
+    Object.assign(this, { key, label, onPick, onCustom, onLeave });
+    this.instance = ++pickerCounter;
+    this.el = make("div", "list is-model model-picker");
+    this.button = make("button", "button model-picker-trigger");
+    this.button.type = "button";
+    this.button.setAttribute("aria-label", `${label}: model`);
+    this.button.setAttribute("aria-haspopup", "listbox");
+    this.button.setAttribute("aria-expanded", "false");
+    this.iconSlot = make("span", "model-picker-icon");
+    this.textEl = make("span", "model-picker-text");
+    this.customBadge = make("span", "model-custom-badge", "Custom");
+    this.button.append(this.iconSlot, this.textEl, this.customBadge, makeIcon("caret-down"));
+    this.el.append(this.button);
+    this.isInUse = false;
+    this.popover = null;
+    this.listeners = null;
+    this.options = [];
+    this.query = "";
+    this.selectedAgent = "";
+    this.highlight = -1;
+    this.choice = null;
+    this.presetId = null;
+    this.settings = {};
+    this.catalog = null;
+    this.button.addEventListener("click", () => {
+      if (this.isInUse) this.close({ restoreFocus: true });
+      else this.open();
+    });
+    this.button.addEventListener("keydown", (event) => {
+      if (this.isInUse || !["ArrowDown", "Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      this.open();
+    });
+  }
+
+  show(choice, { presetId, settings, catalog }) {
+    this.choice = choice;
+    this.presetId = presetId;
+    this.settings = settings;
+    this.catalog = catalog;
+    const { text, provider, isCustom } = this.describe(choice);
+    setText(this.textEl, text);
+    syncProviderIcon(this.iconSlot, provider, 16);
+    this.customBadge.classList.toggle("hidden", !isCustom);
+    this.el.title = text;
+  }
+
+  describe(choice) {
+    const saved = this.settings?.[this.key] ?? null;
+    if (choice.unknown && choice.value === choice.unknown.value) {
+      return {
+        text: choice.unknown.text,
+        provider: providerForModel(saved ?? { label: choice.unknown.text }),
+        isCustom: true,
+      };
+    }
+    if (choice.value) {
+      for (const group of choice.groups) {
+        const found = group.options.find((option) => option.value === choice.value);
+        if (found) return { text: found.text, provider: found.provider, isCustom: false };
+      }
+    }
+    return { text: choice.defaultText, provider: providerForModel({ label: choice.defaultText }), isCustom: false };
+  }
+
+  open() {
+    if (this.isInUse) return;
+    this.isInUse = true;
+    this.query = "";
+    this.selectedAgent = "";
+    this.highlight = -1;
+    this.button.setAttribute("aria-expanded", "true");
+    const popover = make("div", "model-picker-popover");
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", `${this.label}: models`);
+    const search = make("input", "model-picker-search");
+    search.type = "search";
+    search.placeholder = "Search or type a model ID…";
+    search.setAttribute("aria-label", `${this.label}: search models`);
+    search.setAttribute("autocomplete", "off");
+    search.setAttribute("spellcheck", "false");
+    search.addEventListener("input", () => {
+      this.query = search.value;
+      this.highlight = -1;
+      this.renderContents();
+    });
+    search.addEventListener("keydown", (event) => this.onSearchKeyDown(event));
+    const list = make("div", "model-picker-list");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", `${this.label}: models`);
+    const custom = make("div", "model-picker-custom hidden");
+    popover.append(search, list, custom);
+    Object.assign(this, { popover, search, listEl: list, customEl: custom });
+    popover.addEventListener("keydown", (event) => this.onPopoverKeyDown(event));
+    document.body.append(popover);
+    this.renderContents();
+    const place = this.button.getBoundingClientRect();
+    const left = Math.max(EDGE_GAP_PX, Math.min(place.left, window.innerWidth - popover.offsetWidth - EDGE_GAP_PX));
+    const top = Math.max(EDGE_GAP_PX, Math.min(place.bottom + 4, window.innerHeight - popover.offsetHeight - EDGE_GAP_PX));
+    popover.style.left = `${left}px`;
+    popover.style.top = `${top}px`;
+    this.listeners = new AbortController();
+    const { signal } = this.listeners;
+    const outside = (event) => {
+      if (this.popover && !this.popover.contains(event.target) && !this.button.contains(event.target)) this.close();
+    };
+    document.addEventListener("pointerdown", outside, { capture: true, signal });
+    window.addEventListener("blur", () => this.close(), { signal });
+    window.addEventListener("resize", () => this.close(), { signal });
+    search.focus({ preventScroll: true });
+  }
+
+  close({ restoreFocus = false } = {}) {
+    if (!this.isInUse) return;
+    this.listeners?.abort();
+    this.listeners = null;
+    this.popover?.remove();
+    Object.assign(this, { popover: null, search: null, listEl: null, customEl: null, options: [], highlight: -1 });
+    this.isInUse = false;
+    this.button.setAttribute("aria-expanded", "false");
+    if (restoreFocus) this.button.focus({ preventScroll: true });
+    this.onLeave?.();
+  }
+
+  choose(value) {
+    this.close({ restoreFocus: true });
+    this.onPick?.(value);
+  }
+
+  makeOption({ value, text, provider, isSelected, isCustom = false }) {
+    const button = make("button", "model-picker-option");
+    button.type = "button";
+    button.setAttribute("id", `model-option-${this.instance}-${this.options.length}`);
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(isSelected));
+    if (isCustom) button.classList.add("is-custom");
+    button.append(makeProviderIcon(provider, { size: 15 }), make("span", "model-picker-option-text", text));
+    if (isCustom) button.append(make("span", "model-custom-badge", "Custom"));
+    button.addEventListener("click", () => this.choose(value));
+    this.options.push({ value, button });
+    return button;
+  }
+
+  renderContents() {
+    if (!this.popover || !this.choice) return;
+    const choice = this.choice;
+    const query = this.query.trim().toLowerCase();
+    const nodes = [];
+    this.options = [];
+    const add = (option) => nodes.push(this.makeOption(option));
+    add({
+      value: "",
+      text: choice.defaultText,
+      provider: providerForModel({ label: choice.defaultText }),
+      isSelected: choice.value === "",
+    });
+    if (choice.unknown) {
+      const text = `${choice.unknown.text} ${choice.unknown.value}`.toLowerCase();
+      if (!query || text.includes(query)) {
+        add({
+          value: choice.unknown.value,
+          text: choice.unknown.text,
+          provider: providerForChoice(this.presetId, this.key, this.settings, this.catalog),
+          isSelected: choice.value === choice.unknown.value,
+          isCustom: true,
+        });
+      }
+    }
+    if (choice.hint) nodes.push(make("p", "model-picker-hint", choice.hint));
+    const groups = filterModelGroups(choice.groups, this.query);
+    for (const group of groups) {
+      const label = make("div", "model-picker-group-label", group.label);
+      label.setAttribute("role", "presentation");
+      nodes.push(label);
+      for (const option of group.options) {
+        add({
+          value: option.value,
+          text: option.text,
+          provider: option.provider,
+          isSelected: option.value === choice.value,
+        });
+      }
+    }
+    if (this.query.trim() && groups.length === 0 && !choice.hint) {
+      nodes.push(make("p", "model-picker-empty", "No saved model matches. Use the custom model below."));
+    }
+    this.listEl.replaceChildren(...nodes);
+    this.updateActiveDescendant();
+    this.renderCustom();
+  }
+
+  renderCustom() {
+    if (!this.customEl) return;
+    const query = this.query.trim();
+    if (!query) {
+      this.customEl.classList.add("hidden");
+      this.customEl.replaceChildren();
+      this.customResult = null;
+      return;
+    }
+    this.customEl.classList.remove("hidden");
+    const fallback = defaultAgentForRole(this.presetId, this.key, this.settings);
+    const preview = buildCustomModelOverride(query, this.selectedAgent, fallback, this.choice?.effort ?? "");
+    const agent = preview.ok ? preview.override.agent : (this.selectedAgent || inferAgentForModel(query, fallback));
+    this.customResult = preview;
+    const agents = make("div", "model-picker-agents");
+    agents.setAttribute("role", "group");
+    agents.setAttribute("aria-label", "Agent for the custom model");
+    for (const chip of CUSTOM_AGENTS) {
+      const button = make("button", "model-picker-agent");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(agent === chip.id));
+      button.append(makeProviderIcon(chip.id, { size: 13 }), make("span", "", chip.label));
+      button.addEventListener("click", () => {
+        this.selectedAgent = chip.id;
+        this.renderCustom();
+        this.search?.focus({ preventScroll: true });
+      });
+      agents.append(button);
+    }
+    const use = make("button", "button is-main model-picker-use");
+    use.type = "button";
+    use.append(makeProviderIcon({ agent, model: query }, { size: 15 }), make("span", "", `Use custom model: ${query}`));
+    use.disabled = !preview.ok;
+    use.addEventListener("click", () => this.applyCustom());
+    const error = make("p", "model-picker-error");
+    error.setAttribute("role", "status");
+    error.textContent = preview.ok ? "" : preview.error;
+    error.classList.toggle("hidden", preview.ok);
+    this.customEl.replaceChildren(agents, use, error);
+  }
+
+  applyCustom() {
+    const query = this.query.trim();
+    if (!query) return;
+    const fallback = defaultAgentForRole(this.presetId, this.key, this.settings);
+    const result = buildCustomModelOverride(query, this.selectedAgent, fallback, this.choice?.effort ?? "");
+    if (!result.ok) {
+      this.renderCustom();
+      return;
+    }
+    this.close({ restoreFocus: true });
+    this.onCustom?.(result.override);
+  }
+
+  onPopoverKeyDown(event) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.close({ restoreFocus: true });
+  }
+
+  onSearchKeyDown(event) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.moveHighlight(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      const highlighted = this.options[this.highlight];
+      if (highlighted) this.choose(highlighted.value);
+      else if (this.query.trim()) this.applyCustom();
+      else if (this.options.length > 0) this.choose(this.options[0].value);
+    } else if (event.key !== "Escape") {
+      event.stopPropagation();
+    }
+  }
+
+  moveHighlight(delta) {
+    if (this.options.length === 0) {
+      this.updateActiveDescendant();
+      return;
+    }
+    const count = this.options.length;
+    const next = this.highlight < 0
+      ? (delta > 0 ? 0 : count - 1)
+      : (this.highlight + delta + count) % count;
+    this.highlight = next;
+    for (let index = 0; index < count; index += 1) {
+      this.options[index].button.classList.toggle("is-highlighted", index === next);
+    }
+    this.updateActiveDescendant();
+    this.options[next].button.scrollIntoView?.({ block: "nearest" });
+  }
+
+  updateActiveDescendant() {
+    if (!this.search) return;
+    const active = this.highlight >= 0 ? this.options[this.highlight]?.button.id : "";
+    if (active) this.search.setAttribute("aria-activedescendant", active);
+    else this.search.removeAttribute("aria-activedescendant");
   }
 }
 
@@ -118,9 +440,10 @@ class Templates {
 const LAST_BADGE_MS = 100;
 
 export class PresetsPage {
-  /** `onPreset(id)`, `onSave(settings)`; `onRefreshModels()` and `onRefreshRuns()` return when they are done. */
-  constructor({ onPreset, onSave, onRefreshModels, onRefreshRuns }) {
+  /** `onPreset(id)`, `onSave(settings)`, `onCopy(text)`; `onRefreshModels()` and `onRefreshRuns()` return when they are done. */
+  constructor({ onPreset, onSave, onRefreshModels, onRefreshRuns, onCopy }) {
     this.root = byId("presets-page");
+    this.onCopy = onCopy;
     this.drawn = "";
     this.isInView = false;
     this.onSave = (values) => {
@@ -175,15 +498,18 @@ export class PresetsPage {
     this.resetAll = makeButton("", "reset", "Reset all");
     this.resetAll.title = "Give every role its default model again";
     this.resetAll.addEventListener("click", () => {
-      const next = this.refreshModels.disabled ? this.choices[0].models.select : this.refreshModels;
+      const next = this.refreshModels.disabled ? this.choices[0].models.button : this.refreshModels;
       next.focus(); // this button goes away
       this.onSave(Object.fromEntries(ROLE_OVERRIDE_SETTINGS.map((key) => [key, null])));
     });
+    this.copyPreset = makeButton("", "copy", "Copy preset");
+    this.copyPreset.title = "Copy this preset as portable JSON for another Harness Hub";
+    this.copyPreset.addEventListener("click", () => this.onCopy?.(portablePresetJson(this.facts?.settings ?? {})));
     this.refreshModels = makeButton("", "refresh", "Refresh models");
     this.refreshModels.title = "Ask your agents again which models they have";
     this.refreshModels.addEventListener("click", onRefreshModels);
     const head = make("div", "section-head");
-    head.append(this.title, this.resetAll, this.refreshModels);
+    head.append(this.title, this.copyPreset, this.resetAll, this.refreshModels);
 
     this.lead = make("p", "section-lead");
     this.modelsNote = make("p", "section-note");
@@ -231,6 +557,7 @@ export class PresetsPage {
 
   /** The page is hidden again. What changes until it opens must not move then. */
   leave() {
+    for (const choice of this.choices) choice.models.close();
     this.isInView = false;
   }
 

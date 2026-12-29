@@ -125,7 +125,12 @@ export class FakeElement {
     this.parent = null;
   }
 
-  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "class") this.className = text;
+    else if (name === "id") this.id = text;
+  }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   hasAttribute(name) { return this.attributes.has(name); }
   removeAttribute(name) { this.attributes.delete(name); }
@@ -192,29 +197,42 @@ export function dispatch(target, type, props = {}) {
 }
 
 /** Gives each test of a file an empty page. Returns what `getElementById` finds, by id. */
+const sharedElements = new Map();
+let realDocument;
+let realWindow;
+let captured = false;
+let registered = false;
+
 export function useFakePage() {
-  const elements = new Map();
-  const real = {};
-  beforeEach(() => {
-    elements.clear();
-    for (const name of ["document", "window"]) real[name] = globalThis[name];
-    globalThis.document = withListeners({
-      activeElement: null,
-      body: new FakeElement("body"),
-      createElement: (tag) => new FakeElement(tag),
-      createTextNode: (text) => text,
-      getElementById: (id) => elements.get(id) ?? null,
+  if (!registered) {
+    registered = true;
+    beforeEach(() => {
+      sharedElements.clear();
+      if (!captured) {
+        realDocument = globalThis.document;
+        realWindow = globalThis.window;
+        captured = true;
+      }
+      globalThis.document = withListeners({
+        activeElement: null,
+        body: new FakeElement("body"),
+        createElement: (tag) => new FakeElement(tag),
+        createElementNS: (_namespace, tag) => new FakeElement(tag),
+        createTextNode: (text) => text,
+        getElementById: (id) => sharedElements.get(id) ?? null,
+      });
+      globalThis.document.body.parent = globalThis.document;
+      globalThis.window = withListeners({
+        innerWidth: 1000, innerHeight: 800, matchMedia: () => ({ matches: false }),
+      });
     });
-    globalThis.document.body.parent = globalThis.document;
-    globalThis.window = withListeners({
-      innerWidth: 1000, innerHeight: 800, matchMedia: () => ({ matches: false }),
+    afterEach(() => {
+      if (realDocument === undefined) delete globalThis.document;
+      else globalThis.document = realDocument;
+      if (realWindow === undefined) delete globalThis.window;
+      else globalThis.window = realWindow;
+      captured = false;
     });
-  });
-  afterEach(() => {
-    for (const name of ["document", "window"]) {
-      if (real[name] === undefined) delete globalThis[name];
-      else globalThis[name] = real[name];
-    }
-  });
-  return elements;
+  }
+  return sharedElements;
 }

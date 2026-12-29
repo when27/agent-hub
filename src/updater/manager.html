@@ -744,6 +744,42 @@
           <nav><button id="terminal-open" type="button">Open terminal</button></nav>
         </section>
 
+        <section id="rea-section" class="part" aria-labelledby="rea-heading">
+          <h2 id="rea-heading">Reverse Engineer Anything (REA)</h2>
+          <p class="note" id="rea-credit">
+            <strong>Reverse Engineer Anything (REA)</strong> by morluto and contributors · Copyright (c) 2026
+            morluto · MIT License ·
+            <a href="https://github.com/morluto/rea" target="_blank" rel="noreferrer noopener">github.com/morluto/rea</a>
+            · npm
+            <a href="https://www.npmjs.com/package/rea-agents" target="_blank" rel="noreferrer noopener">rea-agents</a>
+          </p>
+          <p class="note">
+            Optional file analysis integration. Agent Hub can install a pinned REA release under its own local
+            folder, keep the upstream license, and register it with DeepSeek Harness. Game-specific workflows
+            stay in your projects.
+          </p>
+          <p class="note" id="rea-status" role="status" aria-live="polite">Checking Reverse Engineer Anything (REA)…</p>
+          <p class="note" id="rea-providers"></p>
+          <label class="block" for="rea-version">REA version</label>
+          <input id="rea-version" type="text" autocomplete="off" spellcheck="false" placeholder="7.2.0" />
+          <label class="inline" for="rea-pin">
+            <input id="rea-pin" type="checkbox" /> Pin this version (no automatic updates)
+          </label>
+          <label class="inline" for="rea-auto-update">
+            <input id="rea-auto-update" class="on-off" type="checkbox" /> Update REA automatically when Harness Hub opens
+          </label>
+          <p class="note">
+            Automatic updates check at most once a day, install into a new folder, verify REA's doctor check,
+            MCP tools and a sample file, and keep the previous version for rollback.
+          </p>
+          <nav>
+            <button id="rea-install" type="button">Install / Update</button>
+            <button id="rea-check" type="button">Check updates</button>
+            <button id="rea-rollback" type="button">Rollback</button>
+            <button id="rea-remove" type="button">Remove</button>
+          </nav>
+        </section>
+
         <div class="part checks">
           <label for="notify"><input id="notify" class="on-off" type="checkbox" /> Check for updates daily when Agent Hub starts</label>
           <label for="autolaunch"><input id="autolaunch" class="on-off" type="checkbox" /> Open this manager when an agent app starts</label>
@@ -1040,6 +1076,45 @@
         unavailable.textContent = "";
       }
     }
+    function renderRea() {
+      const rea = status && status.rea;
+      if (!rea) return;
+      const versionInput = $("#rea-version");
+      if (versionInput && !versionInput.dataset.touched) {
+        versionInput.value = rea.activeVersion || rea.pinnedVersion || "7.2.0";
+      }
+      $("#rea-pin").checked = Boolean(rea.pinnedVersion);
+      $("#rea-auto-update").checked = rea.autoUpdate !== false;
+      const lines = [];
+      if (rea.enabled && rea.activeVersion) {
+        lines.push(
+          "Installed: REA " + rea.activeVersion +
+          (rea.managedBy === "hub" ? " (managed by Agent Hub)" : " (managed by " + rea.managedBy + ")") +
+          (rea.pinnedVersion ? " · pinned to " + rea.pinnedVersion : "") + ".",
+        );
+      } else {
+        lines.push("Not installed (optional — run agent-hub rea install).");
+      }
+      if (rea.node && rea.node.message) {
+        lines.push(rea.node.ok ? rea.node.message : "Runtime: " + rea.node.message);
+      }
+      if (rea.pendingActivation) {
+        lines.push("REA " + rea.pendingActivation + " is staged and activates when sessions are idle.");
+      }
+      if (rea.pendingReview) {
+        lines.push("REA " + rea.pendingReview.version + " needs review before installing (" + rea.pendingReview.reason + ").");
+      }
+      if (rea.lastError) lines.push("Last error: " + rea.lastError);
+      $("#rea-status").textContent = lines.join(" ");
+      const providers = Array.isArray(rea.providers) ? rea.providers : [];
+      const available = providers.filter((item) => item.available).map((item) => item.id);
+      const missing = providers.filter((item) => !item.available).map((item) => item.id);
+      $("#rea-providers").textContent = providers.length
+        ? "Providers: " + (available.length ? available.join(", ") + " available" : "none available") +
+          (missing.length ? "; unavailable (optional): " + missing.join(", ") : "") + "."
+        : "Providers: none detected yet. Native analysis tasks are unavailable.";
+      $("#rea-rollback").disabled = !rea.previousVersion;
+    }
     function applyStatus(fresh) {
       status = fresh;
       doctorHint = fresh.packaged
@@ -1056,6 +1131,7 @@
         (fresh.platform === "win32" ? " To pin it: right-click its taskbar icon and choose Pin to taskbar." : "");
       if (fresh.clients) buildClientList();
       renderRuntimeMode();
+      renderRea();
       const terminalDir = $("#terminal-dir");
       if (terminalDir && !terminalDir.dataset.touched) {
         terminalDir.value = fresh.projectsDir || "";
@@ -1239,6 +1315,64 @@
         setBusy(false);
       }
     }
+    async function runRea(reaAction) {
+      clearError();
+      hideCleanup();
+      if (
+        ["remove", "rollback"].includes(reaAction) &&
+        !confirm(
+          (reaAction === "remove"
+            ? "Remove REA and its manager-created registrations"
+            : "Roll back REA to the previous version") + "? This can change your local installation.",
+        )
+      ) {
+        return;
+      }
+      setBusy(true);
+      renderEvents([]);
+      $("#title").textContent = "Working…";
+      const labels = {
+        status: "Checking Reverse Engineer Anything (REA)",
+        check: "Checking for Reverse Engineer Anything (REA) updates",
+        install: "Installing Reverse Engineer Anything (REA)",
+        update: "Updating Reverse Engineer Anything (REA)",
+        rollback: "Rolling back Reverse Engineer Anything (REA)",
+        remove: "Removing Reverse Engineer Anything (REA)",
+        settings: "Saving Reverse Engineer Anything (REA) settings",
+      };
+      startProgress(labels[reaAction] || "Updating Reverse Engineer Anything (REA)");
+      try {
+        const payload = { action: "rea", reaAction };
+        const version = $("#rea-version").value.trim();
+        if (reaAction === "install" || reaAction === "settings") {
+          if (version) payload.version = version;
+          payload.pin = $("#rea-pin").checked;
+          payload.autoUpdate = $("#rea-auto-update").checked;
+        }
+        const events = await request(payload);
+        renderEvents(events);
+        $("#title").textContent =
+          {
+            status: "REA status",
+            check: "REA update check",
+            install: "REA installed",
+            update: "REA update check",
+            rollback: "REA rollback complete",
+            remove: "REA removed",
+            settings: "REA settings saved",
+          }[reaAction] || "REA action complete";
+        if ((events || []).some((event) => event.status === "warning")) {
+          $("#title").textContent = "Review warnings";
+        }
+        applyStatus(await request({ action: "status" }));
+      } catch (error) {
+        showError(error.message);
+        $("#title").textContent = "Action stopped";
+      } finally {
+        stopProgress();
+        setBusy(false);
+      }
+    }
     async function submitSetup() {
       clearError();
       hideCleanup();
@@ -1325,6 +1459,14 @@
       run("app", false, false, undefined, status.app.installed ? "remove" : "install");
     $("#runtime-save").onclick = runVariant;
     $("#terminal-open").onclick = runTerminal;
+    $("#rea-install").onclick = () => runRea("install");
+    $("#rea-check").onclick = () => runRea("check");
+    $("#rea-rollback").onclick = () => runRea("rollback");
+    $("#rea-remove").onclick = () => runRea("remove");
+    $("#rea-auto-update").onchange = () => runRea("settings");
+    $("#rea-version").oninput = () => {
+      $("#rea-version").dataset.touched = "true";
+    };
     $("#terminal-dir").oninput = () => {
       $("#terminal-dir").dataset.touched = "true";
     };

@@ -84,7 +84,7 @@ pub(crate) fn timeout_for(payload: &Value) -> Duration {
     match payload.get("action").and_then(Value::as_str).unwrap_or("") {
         "setup" => SETUP_TIMEOUT,
         "doctor" | "check" | "update" | "install" | "repair" | "cleanup" | "rollback"
-        | "uninstall" => ACTION_TIMEOUT,
+        | "uninstall" | "rea" => ACTION_TIMEOUT,
         _ => QUICK_TIMEOUT,
     }
 }

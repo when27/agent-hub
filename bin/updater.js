@@ -60,6 +60,10 @@ export async function cli(args) {
       profile: { type: "string" },
       add: { type: "boolean" },
       due: { type: "boolean" },
+      version: { type: "string" },
+      pin: { type: "boolean" },
+      "auto-update": { type: "string" },
+      force: { type: "boolean" },
     },
   });
   const [action, setting] = positionals;
@@ -67,11 +71,24 @@ export async function cli(args) {
     console.log(
       "agent-hub <" +
         [...actions, "status", "gui"].join("|") +
-        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\ndoctor --provider ollama|lmstudio [--add] [--profile headless|desktop]  •  notifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove",
+        "> [--dry-run] [--json] [--local] [--harness ID] [--component ID] [--projects DIR] [--embeddings] [--force-deps] [--node PATH]\ndoctor --provider ollama|lmstudio [--add] [--profile headless|desktop]  •  notifications on|off  •  clients [install ID...|update [ID...]]  •  cleanup [--dry-run]  •  gui [--browser|--no-open]  •  gui status [--json]\nstatus [--json]  •  variant auto|js|rust  •  terminal [--projects DIR]  •  autolaunch on|off  •  autoupdate on|off  •  app install|remove\nrea [status|check|install [--version X.Y.Z] [--pin] [--auto-update on|off]|update [--force]|rollback|remove|settings [--version X.Y.Z] [--pin] [--auto-update on|off]|identify FILE] [--json]",
     );
     return;
   }
-  if (action === "clients") {
+  if (action === "rea") {
+    const reaActions = ["status", "check", "install", "update", "rollback", "remove", "identify", "settings"];
+    if (setting !== undefined && !reaActions.includes(setting)) {
+      throw new Error("Use agent-hub rea status, check, install, update, rollback, remove, settings or identify <file>.");
+    }
+    if (setting === "identify") {
+      if (positionals.length !== 3) throw new Error("Use agent-hub rea identify <file>.");
+    } else if (positionals.length > 2) {
+      throw new Error("Unexpected argument.");
+    }
+    if (values["auto-update"] !== undefined && !["on", "off"].includes(values["auto-update"])) {
+      throw new Error("Use --auto-update on or --auto-update off.");
+    }
+  } else if (action === "clients") {
     if (positionals.length > 1 && !["install", "update"].includes(setting)) {
       throw new Error("Use agent-hub clients, agent-hub clients install <ids> or agent-hub clients update [ids].");
     }
@@ -130,6 +147,9 @@ export async function cli(args) {
   if (projectsDir && !fs.statSync(projectsDir).isDirectory()) throw new Error("Expected a projects folder.");
   const nodeCommand = values.node && resolve(values.node);
   if (nodeCommand && !fs.statSync(nodeCommand).isFile()) throw new Error("Expected a Node executable.");
+  if (values.version !== undefined && action !== "rea") {
+    throw new Error("--version only works with agent-hub rea.");
+  }
   const options = {
     action,
     setting,
@@ -147,6 +167,12 @@ export async function cli(args) {
     provider: values.provider,
     profile: values.profile,
     add: values.add,
+    reaAction: action === "rea" ? setting ?? "status" : undefined,
+    version: values.version,
+    pin: values.pin === true,
+    autoUpdate: values["auto-update"],
+    force: values.force === true,
+    filePath: action === "rea" && setting === "identify" ? positionals[2] : undefined,
   };
   const events = await manage(options);
   printEvents(events, values.json);
@@ -156,6 +182,8 @@ export async function cli(args) {
   }
   if (action === "doctor" && events.some((x) => ["planned", "warning"].includes(x.status)))
     process.exitCode = 2;
+  if (action === "rea" && events.some((x) => x.result?.ok === false || x.failed === true))
+    process.exitCode = 1;
 }
 export async function main(args = process.argv.slice(2)) {
   try {

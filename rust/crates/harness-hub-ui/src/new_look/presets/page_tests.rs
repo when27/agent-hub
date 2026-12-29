@@ -145,6 +145,7 @@ fn nothing_sticks_out_or_overlaps_at_any_width() {
             let is_control = |label: &str| {
                 let ends = [": model", ": effort", ": back to the default"];
                 let names = [
+                    "Copy preset",
                     "Reset all",
                     "Refresh models",
                     "Refresh",
@@ -153,7 +154,7 @@ fn nothing_sticks_out_or_overlaps_at_any_width() {
                 ends.iter().any(|end| label.ends_with(end)) || names.contains(&label)
             };
             let controls: Vec<_> = all.iter().filter(|(label, ..)| is_control(label)).collect();
-            assert_eq!(controls.len(), lists + 2 + 4, "{case}");
+            assert_eq!(controls.len(), lists + 2 + 5, "{case}");
             for (index, (label, _, place)) in controls.iter().enumerate() {
                 assert!(
                     place.right() <= width as f32 - 12.0 && place.width() >= 30.0,
@@ -243,6 +244,122 @@ fn two_reviewers_with_the_same_model_are_both_read_out() {
     let all = spoken(&harness);
     let same = all.iter().filter(|(label, ..)| label == "opus: Not yet");
     assert_eq!(same.count(), 2, "{all:#?}");
+}
+
+fn has_shape_color(harness: &Harness<'_>, color: egui::Color32) -> bool {
+    fn shape_has(shape: &egui::Shape, color: egui::Color32) -> bool {
+        match shape {
+            egui::Shape::Path(path) => path.fill == color,
+            egui::Shape::Circle(circle) => circle.fill == color,
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == color),
+            egui::Shape::Rect(rect) => rect.fill == color,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| shape_has(shape, color)),
+            _ => false,
+        }
+    }
+    harness
+        .output()
+        .shapes
+        .iter()
+        .any(|clipped| shape_has(&clipped.shape, color))
+}
+
+#[test]
+fn the_model_picker_searches_and_shows_provider_icons() {
+    let (_, mut harness) = play("a 1300x1300, click Presets & Pipeline, click Medium. ");
+    let deepseek = egui::Color32::from_rgb(0x4D, 0x6B, 0xFE);
+    assert!(
+        has_shape_color(&harness, deepseek),
+        "the default Implementor shows the DeepSeek brand icon"
+    );
+    take_all(&mut harness, "click Implementor: model");
+    assert_eq!(
+        focused(&harness).as_deref(),
+        Some("Implementor: search models")
+    );
+    take_all(&mut harness, "type gpt");
+    let all = spoken(&harness);
+    let labels: Vec<&str> = all.iter().map(|(label, ..)| label.as_str()).collect();
+    assert!(labels.contains(&"GPT-6.3 Astra"), "{all:#?}");
+    assert!(
+        !labels.contains(&"Opus"),
+        "the search filtered the model list: {all:#?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.starts_with("Use custom model: gpt")),
+        "{all:#?}"
+    );
+    take_all(&mut harness, "click GPT-6.3 Astra");
+    assert_eq!(
+        value_of(&harness, "Implementor: model").as_deref(),
+        Some("GPT-6.3 Astra")
+    );
+    let openai = egui::Color32::from_rgb(0x10, 0xA3, 0x7F);
+    assert!(
+        has_shape_color(&harness, openai),
+        "the chosen model shows the OpenAI brand icon"
+    );
+}
+
+#[test]
+fn a_typed_custom_model_is_saved_with_standard_efforts() {
+    let (_, mut harness) = play("a 1300x1400, click Presets & Pipeline, click Medium. ");
+    take_all(
+        &mut harness,
+        "click Implementor: model, type gpt-5.4, key Enter",
+    );
+    assert_eq!(
+        value_of(&harness, "Implementor: model").as_deref(),
+        Some("gpt-5.4")
+    );
+    assert_eq!(
+        value_of(&harness, "Implementor: effort").as_deref(),
+        Some("Default")
+    );
+    take_all(
+        &mut harness,
+        "focus Implementor: effort, key ArrowDown, key ArrowDown, key Enter",
+    );
+    assert_eq!(
+        value_of(&harness, "Implementor: effort").as_deref(),
+        Some("low")
+    );
+
+    // The agent chips choose which app runs a custom model.
+    take_all(
+        &mut harness,
+        "click Implementor: model, type mystery-model, click Claude, click Use custom model: mystery-model",
+    );
+    assert_eq!(
+        value_of(&harness, "Implementor: model").as_deref(),
+        Some("mystery-model")
+    );
+}
+
+#[test]
+fn copy_preset_copies_the_portable_json() {
+    let (_, mut harness) = play("a 1300x1000, click Presets & Pipeline, click Medium. ");
+    take_all(&mut harness, "click Copy preset");
+    let all = spoken(&harness);
+    assert!(all.iter().any(|(label, ..)| label == "Copied."), "{all:#?}");
+    let copied =
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+    if let Some(copied) = copied {
+        let parsed: Value = serde_json::from_str(&copied).expect("the copied text is JSON");
+        assert_eq!(parsed["version"], json!(1));
+        assert_eq!(parsed["preset"], json!("medium"));
+        assert_eq!(parsed["roles"], json!({}));
+    }
 }
 
 #[test]

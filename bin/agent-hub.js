@@ -17,6 +17,7 @@ if (
     "autolaunch",
     "autoupdate",
     "app",
+    "rea",
     "status",
     "gui",
     "--help",

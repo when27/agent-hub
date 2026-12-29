@@ -7,6 +7,7 @@ import {
   OPERATION_PRESETS,
   presetDefaultRoleLabel,
   resolvePipelineStages,
+  ROLE_OVERRIDE_SETTINGS,
 } from "../model.js";
 import {
   agentTitleMap,
@@ -17,6 +18,7 @@ import {
   overrideFromOption,
   resolveBillboard,
 } from "../views.js";
+import { providerForModel } from "./provider-icons.js";
 
 export const PRESET_TEXTS = Object.freeze([
   { id: null, name: "None", text: "You choose helpers for each task yourself." },
@@ -130,6 +132,115 @@ const withoutEffort = ({ effort, ...model }) => model;
 
 export const changedCount = (settings, keys) => keys.filter((key) => savedModel(settings, key)).length;
 
+export const CUSTOM_AGENTS = Object.freeze([
+  { id: "deepseek", label: "DeepSeek" },
+  { id: "claude", label: "Claude" },
+  { id: "gemini", label: "Gemini" },
+  { id: "codex", label: "Codex" },
+  { id: "qwen", label: "Qwen" },
+  { id: "glm", label: "GLM" },
+  { id: "antigravity", label: "Antigravity" },
+]);
+
+export const CUSTOM_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
+
+const VALID_CUSTOM_AGENTS = new Set(CUSTOM_AGENTS.map(({ id }) => id));
+
+/** Infer which Agent Hub agent should run a typed model ID when the user has not picked one explicitly. */
+export function inferAgentForModel(modelId, fallbackAgent = "deepseek") {
+  const cleanFallback = VALID_CUSTOM_AGENTS.has(fallbackAgent) ? fallbackAgent : "deepseek";
+  const text = typeof modelId === "string" ? modelId.trim() : "";
+  if (!text) return cleanFallback;
+  const family = providerForModel({ model: text });
+  if (family === "claude") return "claude";
+  if (family === "deepseek") return "deepseek";
+  if (family === "gemini") return "gemini";
+  if (family === "openai") return "codex";
+  if (family === "qwen") return "qwen";
+  if (family === "glm") return "glm";
+  if (family === "antigravity") return "antigravity";
+  return cleanFallback;
+}
+
+/**
+ * Parse and validate a typed custom model entry. Accepts either a model ID (`claude-opus-4-6`)
+ * or `agent:model` (`codex:gpt-5.4`). Returns `{ ok: true, override }` or `{ ok: false, error }`.
+ */
+export function buildCustomModelOverride(rawInput, selectedAgent = "", fallbackAgent = "deepseek", existingEffort = "") {
+  const trimmed = typeof rawInput === "string" ? rawInput.trim() : "";
+  if (!trimmed) return { ok: false, error: "Type a model name." };
+  if (/\s/.test(trimmed)) return { ok: false, error: "Model names cannot contain spaces." };
+  if (trimmed.length > 140) return { ok: false, error: "Model name is too long." };
+
+  let agent = typeof selectedAgent === "string" ? selectedAgent.trim().toLowerCase() : "";
+  let model = trimmed;
+  const colon = trimmed.indexOf(":");
+  if (colon > 0) {
+    const prefix = trimmed.slice(0, colon).toLowerCase();
+    const rest = trimmed.slice(colon + 1);
+    if (VALID_CUSTOM_AGENTS.has(prefix) && rest) {
+      agent = prefix;
+      model = rest;
+    }
+  }
+  if (!agent) agent = inferAgentForModel(model, fallbackAgent);
+  const candidate = { agent, model };
+  if (typeof existingEffort === "string" && existingEffort.trim()) candidate.effort = existingEffort.trim();
+  const normalized = normalizeRoleOverride(candidate);
+  if (!normalized) return { ok: false, error: "Enter a valid model ID (no spaces or control characters, up to 120 chars)." };
+  return { ok: true, override: normalized };
+}
+
+/** Case-insensitive search over model groups by option text, model ID, agent or group title. */
+export function filterModelGroups(groups, query) {
+  const needle = typeof query === "string" ? query.trim().toLowerCase() : "";
+  if (!needle) return groups;
+  const out = [];
+  for (const group of groups) {
+    const groupHit = group.label.toLowerCase().includes(needle);
+    const options = groupHit
+      ? group.options
+      : group.options.filter((option) => (
+        option.text.toLowerCase().includes(needle)
+        || option.value.toLowerCase().includes(needle)
+        || (typeof option.model === "string" && option.model.toLowerCase().includes(needle))
+        || (typeof option.agent === "string" && option.agent.toLowerCase().includes(needle))
+        || (typeof option.provider === "string" && option.provider.toLowerCase().includes(needle))
+      ));
+    if (options.length > 0) out.push({ ...group, options });
+  }
+  return out;
+}
+
+/** The brand icon ID for a role's current model (saved override or preset default). */
+export function providerForChoice(presetId, key, settings, catalog) {
+  const saved = savedModel(settings, key);
+  if (saved) {
+    const found = poolFor(catalog, key).options.find((option) => option.key === overrideBaseKey(saved));
+    return providerForModel(found ?? saved);
+  }
+  return providerForModel({ label: defaultModel(presetId, key) });
+}
+
+/** The default agent ID to pre-select when typing a custom model for a role. */
+export function defaultAgentForRole(presetId, key, settings) {
+  const saved = savedModel(settings, key);
+  if (saved?.agent && VALID_CUSTOM_AGENTS.has(saved.agent)) return saved.agent;
+  return inferAgentForModel(defaultModel(presetId, key), "deepseek");
+}
+
+/** Portable JSON text for the current preset: labels are local-only and unset roles are left out. */
+export function portablePresetJson(settings = {}) {
+  const roles = {};
+  for (const key of ROLE_OVERRIDE_SETTINGS) {
+    const saved = savedModel(settings, key);
+    if (!saved) continue;
+    const { label, ...rest } = saved;
+    roles[key] = rest;
+  }
+  return JSON.stringify({ version: 1, preset: settings?.preset ?? null, roles }, null, 2);
+}
+
 /** The models that the hub found, in the form in which they can be offered. Doing it once serves all twelve lists. */
 export function modelCatalog(models) {
   const titles = agentTitleMap(models);
@@ -138,7 +249,17 @@ export function modelCatalog(models) {
     const groups = groupModelOptions(options).map(({ agent, options: own }) => {
       const title = titles[agent] ?? agent;
       const withoutTitle = (text) => (text.startsWith(`${title} — `) ? text.slice(title.length + 3) : text); // the group has it
-      return { label: title, options: own.map((option) => ({ value: option.key, text: withoutTitle(modelOptionText(option)) })) };
+      return {
+        agent,
+        label: title,
+        options: own.map((option) => ({
+          value: option.key,
+          text: withoutTitle(modelOptionText(option)),
+          agent: option.agent,
+          model: option.model ?? "",
+          provider: providerForModel(option),
+        })),
+      };
     });
     return { options, groups };
   };

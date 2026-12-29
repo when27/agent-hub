@@ -29,6 +29,26 @@ fn option(value: &str, text: &str) -> ChoiceOption {
     ChoiceOption {
         value: value.to_owned(),
         text: text.to_owned(),
+        agent: String::new(),
+        model: String::new(),
+        provider: super::super::provider_icons::Provider::Generic,
+    }
+}
+
+fn choice_option(
+    value: &str,
+    text: &str,
+    agent: &str,
+    model: &str,
+    provider: &str,
+) -> ChoiceOption {
+    ChoiceOption {
+        value: value.to_owned(),
+        text: text.to_owned(),
+        agent: agent.to_owned(),
+        model: model.to_owned(),
+        provider: super::super::provider_icons::Provider::from_id(provider)
+            .expect("a known provider"),
     }
 }
 
@@ -269,16 +289,30 @@ fn model_choice_shows_the_default_text_and_grouped_options() {
         choice.groups,
         vec![
             ChoiceGroup {
+                agent: "deepseek".to_owned(),
                 label: "DeepSeek Harness".to_owned(),
                 options: vec![
-                    option(&deepseek_v4, "DeepSeek V4"),
-                    option(&alibaba, "DeepSeek (Alibaba)"),
-                    option(&deepseek_pro, "DeepSeek Pro"),
+                    choice_option(
+                        &deepseek_v4,
+                        "DeepSeek V4",
+                        "deepseek",
+                        "deepseek-v4",
+                        "deepseek"
+                    ),
+                    choice_option(&alibaba, "DeepSeek (Alibaba)", "deepseek", "", "deepseek"),
+                    choice_option(
+                        &deepseek_pro,
+                        "DeepSeek Pro",
+                        "deepseek",
+                        "deepseek-pro",
+                        "deepseek"
+                    ),
                 ],
             },
             ChoiceGroup {
+                agent: "qwen".to_owned(),
                 label: "Qwen".to_owned(),
-                options: vec![option(&qwen4, "Qwen4")],
+                options: vec![choice_option(&qwen4, "Qwen4", "qwen", "qwen4", "qwen")],
             },
         ]
     );
@@ -293,8 +327,9 @@ fn model_choice_shows_the_default_text_and_grouped_options() {
     assert_eq!(
         auditor.groups,
         vec![ChoiceGroup {
+            agent: "claude".to_owned(),
             label: "Claude Code".to_owned(),
-            options: vec![option(&opus, "Opus")],
+            options: vec![choice_option(&opus, "Opus", "claude", "opus", "claude")],
         }]
     );
 
@@ -337,7 +372,14 @@ fn model_choice_keeps_unknown_models_and_undeclared_efforts() {
     assert_eq!(choice.effort, "max");
     assert_eq!(
         choice.efforts,
-        vec![option("", "Default"), option("max", "max")]
+        vec![
+            option("", "Default"),
+            option("low", "low"),
+            option("medium", "medium"),
+            option("high", "high"),
+            option("xhigh", "xhigh"),
+            option("max", "max"),
+        ]
     );
 
     let undeclared = settings_with(json!({
@@ -371,6 +413,45 @@ fn model_choice_keeps_unknown_models_and_undeclared_efforts() {
             option("", "Default (medium)"),
             option("medium", "medium"),
             option("high", "high"),
+        ]
+    );
+}
+
+#[test]
+fn custom_model_efforts_keep_every_level_after_an_effort_is_saved() {
+    let catalog = test_catalog(false);
+    let saved = settings_with(json!({
+        "presetWorker": { "agent": "codex", "model": "claude-opus-4-6", "effort": "high" }
+    }));
+    let choice = model_choice(Some(PresetId::Low), RoleKey::Worker, &saved, &catalog);
+    assert_eq!(
+        choice.efforts,
+        vec![
+            option("", "Default"),
+            option("low", "low"),
+            option("medium", "medium"),
+            option("high", "high"),
+            option("xhigh", "xhigh"),
+            option("max", "max"),
+        ]
+    );
+    let next = choose_effort(RoleKey::Worker, "medium", &saved).expect("a choice");
+    assert_eq!(next.effort.as_deref(), Some("medium"));
+
+    let custom = settings_with(json!({
+        "presetWorker": { "agent": "codex", "model": "claude-opus-4-6", "effort": "turbo" }
+    }));
+    let choice = model_choice(Some(PresetId::Low), RoleKey::Worker, &custom, &catalog);
+    assert_eq!(
+        choice.efforts,
+        vec![
+            option("", "Default"),
+            option("low", "low"),
+            option("medium", "medium"),
+            option("high", "high"),
+            option("xhigh", "xhigh"),
+            option("max", "max"),
+            option("turbo", "turbo"),
         ]
     );
 }
@@ -569,6 +650,159 @@ fn models_note_reports_errors_loading_failed_agents_and_notes() {
     assert_eq!(models_note(Some(&json!({})), false, None), "");
     let fine = json!({ "agents": [{ "agent": "claude", "fallback": false, "note": "Fine." }] });
     assert_eq!(models_note(Some(&fine), false, None), "Fine.");
+}
+
+const PROVIDER_FIXTURE: &str = include_str!("../../../../../fixtures/provider-icons.json");
+
+fn detection_args(input: &Value) -> (Option<&str>, Option<&str>, Option<&str>, Option<&str>, bool) {
+    match input {
+        Value::String(text) => (None, Some(text.as_str()), None, Some(text.as_str()), false),
+        Value::Object(object) => {
+            let text = |key: &str| object.get(key).and_then(Value::as_str);
+            (
+                text("agent"),
+                text("model"),
+                text("provider"),
+                text("label"),
+                object.get("alibaba") == Some(&Value::Bool(true)),
+            )
+        }
+        _ => (None, None, None, None, false),
+    }
+}
+
+fn groups_json(groups: &[ChoiceGroup]) -> Value {
+    Value::Array(
+        groups
+            .iter()
+            .map(|group| {
+                json!({
+                    "agent": group.agent,
+                    "label": group.label,
+                    "options": group.options.iter().map(|option| json!({
+                        "value": option.value,
+                        "text": option.text,
+                        "agent": option.agent,
+                        "model": option.model,
+                        "provider": option.provider.id(),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+fn preset_of(name: &str) -> Option<PresetId> {
+    match name {
+        "low" => Some(PresetId::Low),
+        "medium" => Some(PresetId::Medium),
+        "high" => Some(PresetId::High),
+        _ => None,
+    }
+}
+
+#[test]
+fn provider_detection_and_custom_models_match_the_page_fixture() {
+    use crate::new_look::provider_icons::provider_for_model;
+
+    let fixture: Value = serde_json::from_str(PROVIDER_FIXTURE).expect("the fixture is readable");
+
+    let agents: Vec<Value> = CUSTOM_AGENTS
+        .iter()
+        .map(|(id, label)| json!({ "id": id, "label": label }))
+        .collect();
+    assert_eq!(fixture["agents"], json!(agents));
+    assert_eq!(fixture["efforts"], json!(CUSTOM_EFFORTS));
+
+    let detect = fixture["detect"].as_array().expect("detect cases");
+    assert!(!detect.is_empty());
+    for entry in detect {
+        let (agent, model, provider, label, alibaba) = detection_args(&entry["input"]);
+        let actual = provider_for_model(agent, model, provider, label, alibaba);
+        assert_eq!(
+            json!(actual.id()),
+            entry["expected"],
+            "provider for {}",
+            entry["input"]
+        );
+    }
+
+    for entry in fixture["infer"].as_array().expect("infer cases") {
+        let model = entry["model"].as_str().unwrap_or_default();
+        let fallback = entry["fallback"].as_str().unwrap_or_default();
+        assert_eq!(
+            json!(infer_agent_for_model(model, fallback)),
+            entry["expected"],
+            "agent for {model:?} with fallback {fallback:?}"
+        );
+    }
+
+    for entry in fixture["custom"].as_array().expect("custom cases") {
+        let input = entry["input"].as_str().unwrap_or_default();
+        let selected = entry["selectedAgent"].as_str().unwrap_or_default();
+        let fallback = entry["fallbackAgent"].as_str().unwrap_or_default();
+        let effort = entry["existingEffort"].as_str().unwrap_or_default();
+        let actual = match build_custom_model_override(input, selected, fallback, effort) {
+            CustomModelResult::Ok(override_value) => json!({
+                "ok": true,
+                "override": serde_json::to_value(&override_value).expect("override serializes"),
+            }),
+            CustomModelResult::Err(error) => json!({ "ok": false, "error": error }),
+        };
+        assert_eq!(&actual, &entry["expected"], "custom model {input:?}");
+    }
+}
+
+#[test]
+fn grouped_models_search_provider_choices_and_portable_json_match_the_page_fixture() {
+    let fixture: Value = serde_json::from_str(PROVIDER_FIXTURE).expect("the fixture is readable");
+    let models = &fixture["models"];
+    let catalog = model_catalog(Some(models), false);
+    let empty = HubSettings::default();
+    let choice = model_choice(Some(PresetId::Low), RoleKey::Worker, &empty, &catalog);
+    assert_eq!(groups_json(&choice.groups), fixture["groups"]);
+    for filter in fixture["filters"].as_array().expect("filter cases") {
+        let query = filter["query"].as_str().unwrap_or_default();
+        let filtered = filter_model_groups(&choice.groups, query);
+        assert_eq!(
+            groups_json(&filtered),
+            filter["expected"],
+            "filter {query:?}"
+        );
+    }
+    for case in fixture["choiceCases"].as_array().expect("choice cases") {
+        let mut settings = HubSettings::default();
+        let patch = &case["settings"];
+        if patch.as_object().is_some_and(|object| !object.is_empty()) {
+            assert!(settings.merge(patch), "settings merge for {patch}");
+        }
+        let preset = preset_of(case["preset"].as_str().unwrap_or_default());
+        let key = RoleKey::ALL
+            .into_iter()
+            .find(|key| key.setting_name() == case["key"].as_str().unwrap_or_default())
+            .expect("a known role key");
+        assert_eq!(
+            json!(provider_for_choice(preset, key, &settings, &catalog).id()),
+            case["expected"]["provider"],
+            "provider for {patch}"
+        );
+        assert_eq!(
+            json!(default_agent_for_role(preset, key, &settings)),
+            case["expected"]["agent"],
+            "agent for {patch}"
+        );
+    }
+    for entry in fixture["portable"].as_array().expect("portable cases") {
+        let mut settings = HubSettings::default();
+        let patch = &entry["settings"];
+        if patch.as_object().is_some_and(|object| !object.is_empty()) {
+            assert!(settings.merge(patch), "settings merge for {patch}");
+        }
+        let text = portable_preset_json(&settings);
+        let parsed: Value = serde_json::from_str(&text).expect("portable JSON parses");
+        assert_eq!(parsed, entry["expected"], "portable JSON for {patch}");
+        assert!(!text.contains("Local label"), "labels stay local");
+    }
 }
 
 #[test]

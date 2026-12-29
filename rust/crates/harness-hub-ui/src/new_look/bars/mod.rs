@@ -52,6 +52,8 @@ pub enum Action {
     /// Whether the canvas keeps fitting itself to the window.
     AutoFit(bool),
     Shortcuts,
+    /// Reload what the current page shows.
+    Refresh,
 }
 
 /// The separator at the lower or upper edge of a bar.

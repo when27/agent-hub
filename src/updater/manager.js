@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  root, managerHome, notify, realHome, selectNodeCommand, isPrivateRuntime,
+  root, managerHome, notify, realHome, selectNodeCommand, isPrivateRuntime, loadReaModule, reaDryRunMessage,
 } from "./platform.js";
 import { Transaction, lock, read, atomic } from "./transaction.js";
 import {
@@ -40,6 +40,7 @@ export const actions = [
   "autolaunch",
   "autoupdate",
   "app",
+  "rea",
 ];
 const RUNTIME_LABELS = Object.freeze({
   auto: "Auto (native when available)",
@@ -207,6 +208,39 @@ async function runManager(options) {
     return events;
   }
   if (options.due && !(ctx.action === "clients" && options.clientUpdate === true)) throw new Error("--due only works with clients update.");
+  if (ctx.action === "rea") {
+    const reaAction = ctx.reaAction ?? "status";
+    const reaModule = await loadReaModule();
+    if (reaModule === null) throw new Error("REA support is not in this minimal copy.");
+    const { runReaCommand, REA_CREDIT, isReaLockHeld } = reaModule;
+    if (ctx.preview && !["status", "check", "identify"].includes(reaAction)) {
+      return [{
+        id: "rea",
+        message: reaDryRunMessage(reaAction, ctx.version),
+        status: "planned",
+        credit: REA_CREDIT,
+      }];
+    }
+    return runReaCommand({
+      stateDir: ctx.stateBase,
+      action: reaAction,
+      version: ctx.version,
+      pin: ctx.pin === true,
+      autoUpdate: ctx.autoUpdate,
+      clients: ctx.clients,
+      force: ctx.force === true,
+      filePath: ctx.filePath,
+      projectDir: ctx.projectsDir,
+      launcher: ctx.reaLauncher,
+      registry: ctx.reaRegistry,
+      nodeVersion: ctx.nodeVersion,
+      now: ctx.now,
+      env: ctx.env,
+      home: ctx.home,
+      isBusy: () => isHelperRunning(ctx.stateBase) || isReaLockHeld(ctx.stateBase),
+      dryRun: ctx.preview === true,
+    });
+  }
   if (ctx.action === "clients") {
     if (options.clientUpdate === true || Array.isArray(options.clientIds)) {
       if (options.due) {

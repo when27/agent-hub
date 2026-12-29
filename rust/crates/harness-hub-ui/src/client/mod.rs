@@ -32,6 +32,8 @@ const ACTION_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `POST /update` runs the updater subprocess with a 15-minute deadline, then waits for the
 /// replacement window. Keep this above both server deadlines.
 const UPDATE_REQUEST_TIMEOUT: Duration = Duration::from_secs(16 * 60);
+/// `POST /rea/action` may install REA with npm, whose install deadline is 15 minutes.
+const REA_ACTION_TIMEOUT: Duration = Duration::from_secs(16 * 60);
 /// Used when the command channel closes without an explicit [`ClientCommand::Shutdown`].
 const CLOSED_CHANNEL_LIMIT: Duration = Duration::from_millis(800);
 /// Successful page answers are JSON; this cap keeps one answer from filling memory.
@@ -152,7 +154,7 @@ fn is_lower_hex(input: &str, length: usize) -> bool {
 }
 
 /// A read or action for the Presets, Settings, Changelog and update pages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// `GET /models`, or `GET /models?refresh=1` when true.
     Models(bool),
@@ -172,6 +174,12 @@ pub enum Request {
     Restart,
     /// `GET /changelog`.
     Changelog,
+    /// `GET /rea`, or `GET /rea?refresh=1` when true.
+    Rea { refresh: bool },
+    /// `POST /rea/action` with this body.
+    ReaAction { body: serde_json::Value },
+    /// `POST /rea/identify` with this file path.
+    ReaIdentify { file_path: String },
     /// `POST /manager`, opens the Agent Hub Manager window.
     Manager,
     /// `POST /client-update` with `{"id": app}`, updates one agent app.
@@ -248,6 +256,8 @@ pub enum ClientCommand {
         id: u64,
         call: SkillCall,
     },
+    /// Drops the live stream and opens a new one, so that the hub sends its current state again.
+    Reconnect,
     /// Stop at once: queued writes get at most `limit` in total to reach the server.
     Shutdown {
         limit: Duration,
@@ -571,6 +581,8 @@ enum StreamEnd {
     Stop { deadline: tokio::time::Instant },
     /// The stream ended or broke and should be retried.
     Dropped,
+    /// The user asked for a fresh stream at once, without a retry delay.
+    Reconnect,
 }
 
 enum LineEnd {
@@ -697,6 +709,9 @@ async fn run_client(
 
     let end = 'session: {
         for command in pending {
+            if matches!(command, ClientCommand::Reconnect) {
+                continue;
+            }
             if let Some(end) =
                 handle_command(command, &post_tx, &request_tx, &mut control_rx, &sink).stop()
             {
@@ -709,7 +724,7 @@ async fn run_client(
 
         let stream_url = format!("{base_url}/stream");
         let mut backoff = Backoff::new(config.retry_delays_ms.clone());
-        loop {
+        'streams: loop {
             let connect = client
                 .get(&stream_url)
                 .header(reqwest::header::COOKIE, cookie_header.clone())
@@ -723,6 +738,10 @@ async fn run_client(
                     _ = &mut idle => break None,
                     command = commands.recv() => {
                         match command {
+                            Some(ClientCommand::Reconnect) => {
+                                backoff.reset();
+                                continue 'streams;
+                            }
                             Some(command) => {
                                 if let Some(end) = handle_command(
                                     command,
@@ -804,6 +823,10 @@ async fn run_client(
             {
                 StreamEnd::Close => break 'session ClientEnd::Close,
                 StreamEnd::Stop { deadline } => break 'session ClientEnd::Finish { deadline },
+                StreamEnd::Reconnect => {
+                    backoff.reset();
+                    continue 'streams;
+                }
                 StreamEnd::Dropped => {
                     if let Some(end) = wait_after_drop(
                         &mut backoff,
@@ -921,8 +944,9 @@ fn handle_command(
 ) -> CommandOutcome {
     let request = match command {
         ClientCommand::Shutdown { limit } => return CommandOutcome::Shutdown { limit },
+        ClientCommand::Reconnect => return CommandOutcome::Continue,
         ClientCommand::Request(request) => {
-            let after_write = if matches!(request, Request::Restart | Request::Update) {
+            let after_write = if matches!(&request, Request::Restart | Request::Update) {
                 post_tx.queued()
             } else {
                 0
@@ -1248,6 +1272,10 @@ fn request_route(request: Request) -> (&'static str, &'static str) {
         Request::Plugins(true) => ("GET", "/plugins?refresh=1"),
         Request::Skills => ("GET", "/skills"),
         Request::Tools => ("GET", "/tools"),
+        Request::Rea { refresh: false } => ("GET", "/rea"),
+        Request::Rea { refresh: true } => ("GET", "/rea?refresh=1"),
+        Request::ReaAction { .. } => ("POST", "/rea/action"),
+        Request::ReaIdentify { .. } => ("POST", "/rea/identify"),
         Request::CheckUpdate => ("GET", "/update?refresh=1"),
         Request::Update => ("POST", "/update"),
         Request::Restart => ("POST", "/restart"),
@@ -1280,11 +1308,14 @@ impl RequestTimeouts {
         match request {
             Request::Update => self.update,
             Request::ClientUpdate(_) => self.update,
+            Request::ReaAction { .. } => REA_ACTION_TIMEOUT,
             Request::Models(_)
             | Request::Plugins(_)
             | Request::CheckUpdate
             | Request::Restart
-            | Request::Manager => self.action,
+            | Request::Manager
+            | Request::Rea { .. }
+            | Request::ReaIdentify { .. } => self.action,
             Request::Pipeline | Request::Changelog | Request::Skills | Request::Tools => {
                 self.default
             }
@@ -1421,9 +1452,13 @@ fn http_call(base_url: &str, work: &Work) -> Option<(&'static str, reqwest::Url,
     let page = |path: &str| reqwest::Url::parse(&format!("{base_url}{path}")).ok();
     match work {
         Work::Page(request) => {
-            let (method, path) = request_route(*request);
+            let (method, path) = request_route(request.clone());
             let body = match request {
                 Request::ClientUpdate(app) => serde_json::json!({ "id": app }).to_string(),
+                Request::ReaAction { body } => body.to_string(),
+                Request::ReaIdentify { file_path } => {
+                    serde_json::json!({ "filePath": file_path }).to_string()
+                }
                 _ => "{}".to_owned(),
             };
             Some((method, page(path)?, body.into_bytes()))
@@ -1465,7 +1500,7 @@ async fn fetch_request(context: &RequestClient, work: &Work) -> RequestOutcome {
             .header(reqwest::header::COOKIE, &context.cookie_header)
     };
     let timeout = match work {
-        Work::Page(request) => context.timeouts.for_request(*request),
+        Work::Page(request) => context.timeouts.for_request(request.clone()),
         Work::Skill { .. } => context.timeouts.default,
     };
     let response = match builder.timeout(timeout).send().await {
@@ -1483,7 +1518,7 @@ async fn fetch_request(context: &RequestClient, work: &Work) -> RequestOutcome {
         let body = read_start(response, MAX_ERROR_BODY_BYTES).await;
         let status = status.as_u16();
         return RequestOutcome::Error(match work {
-            Work::Page(request) => request_failure_message(*request, status, &body),
+            Work::Page(request) => request_failure_message(request.clone(), status, &body),
             Work::Skill { .. } => failure_message(status, &body),
         });
     }
@@ -1504,7 +1539,7 @@ async fn fetch_request(context: &RequestClient, work: &Work) -> RequestOutcome {
         Err(_) => return RequestOutcome::Error(REQUEST_INVALID_MESSAGE.to_string()),
     };
     let failure = match work {
-        Work::Page(request) => ok_failure(*request, &value),
+        Work::Page(request) => ok_failure(request.clone(), &value),
         Work::Skill { .. } => None,
     };
     failure.map_or(RequestOutcome::Value(value), RequestOutcome::Error)
@@ -1701,6 +1736,7 @@ async fn wait_retry(
             _ = &mut wait => return None,
             command = commands.recv() => {
                 match command {
+                    Some(ClientCommand::Reconnect) => return None,
                     Some(command) => {
                         if let Some(end) =
                             handle_command(command, post_tx, request_tx, control, sink).stop()
@@ -1739,6 +1775,7 @@ async fn read_stream(
             _ = &mut idle => return StreamEnd::Dropped,
             command = commands.recv() => {
                 match command {
+                    Some(ClientCommand::Reconnect) => return StreamEnd::Reconnect,
                     Some(command) => {
                         if let Some(end) =
                             handle_command(command, post_tx, request_tx, control, sink).stop()

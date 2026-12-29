@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,6 +11,7 @@ import { createWindowServer, loadPageFiles } from "./server.js";
 import { readSettings, saveSettings, settingsPath } from "./settings.js";
 import { snapshotPath } from "./snapshot.js";
 import { addPlugin, enablePlugin } from "../plugins/store.js";
+import { defaultReaState, identifyFile, writeReaState } from "../rea/index.js";
 import { SKILLS_BODY_LIMIT } from "./skill-routes.js";
 import { SKILL_TEXT_LIMIT } from "./skill-files.js";
 import { PRESET_OVERRIDE_SETTING_KEYS } from "../pipeline/presets.js";
@@ -2508,4 +2509,293 @@ test("POST /skills/remove hides internal failures with 500", async (t) => {
   assert.equal(failed.status, 500);
   assert.deepEqual(failed.json, { ok: false, error: "The skill could not be removed." });
   assert.equal(failed.text.includes("Fix or remove"), false, "inner details stay out of the answer");
+});
+
+async function postRea(ctx, path, body, headers = pageHeaders(ctx)) {
+  const response = await fetch(`${ctx.base}${path}`, {
+    method: "POST",
+    headers,
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let json;
+  try { json = JSON.parse(text); } catch { /* plain or empty answer */ }
+  return { status: response.status, json, text };
+}
+
+test("/rea needs the page cookie and returns local status with the original creator credit", async (t) => {
+  const calls = [];
+  const ctx = await withCookie(t, {
+    rea: {
+      getStatus: async (options) => {
+        calls.push(["status", options.refresh]);
+        return {
+          enabled: false,
+          managedBy: "none",
+          activeVersion: null,
+          node: { ok: true, message: "Node.js 24.22.1 is compatible with REA." },
+          providers: [],
+          registrations: [],
+          installedVersions: [],
+        };
+      },
+    },
+  });
+  assert.equal((await fetch(`${ctx.base}/rea`)).status, 403);
+  assert.equal((await fetch(`${ctx.base}/rea/action`, { method: "POST" })).status, 403);
+  assert.equal((await fetch(`${ctx.base}/rea/identify`, { method: "POST" })).status, 403);
+  const response = await fetch(`${ctx.base}/rea?refresh=1`, { headers: { Cookie: ctx.cookie } });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body.credit, {
+    name: "Reverse Engineer Anything (REA)",
+    author: "morluto and contributors",
+    copyright: "Copyright (c) 2026 morluto",
+    license: "MIT",
+    repoUrl: "https://github.com/morluto/rea",
+    licenseUrl: "https://github.com/morluto/rea/blob/main/LICENSE",
+    npmPackage: "rea-agents",
+    npmUrl: "https://www.npmjs.com/package/rea-agents",
+  });
+  assert.equal(body.enabled, false);
+  assert.deepEqual(body.recentIdentify, []);
+  assert.deepEqual(calls, [["status", true]]);
+  const noRefresh = await (await fetch(`${ctx.base}/rea`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.equal(noRefresh.credit.name, "Reverse Engineer Anything (REA)");
+  assert.deepEqual(calls.at(-1), ["status", false]);
+
+  const failed = await withCookie(t, {
+    rea: { getStatus: async () => { throw new Error("secret-token"); } },
+  });
+  const broken = await fetch(`${failed.base}/rea`, { headers: { Cookie: failed.cookie } });
+  assert.equal(broken.status, 500);
+  const brokenBody = await broken.json();
+  assert.equal(brokenBody.error, "Could not read REA status.");
+  assert.ok(!JSON.stringify(brokenBody).includes("secret-token"));
+});
+
+test("POST /rea/action validates strictly, serializes actions and returns credit", async (t) => {
+  const calls = [];
+  const rea = {
+    getStatus: async () => ({ enabled: false }),
+    action: async (payload) => {
+      calls.push(payload);
+      return { ok: true, activeVersion: payload.version ?? "7.2.0" };
+    },
+  };
+  const ctx = await withCookie(t, { rea });
+  assert.equal((await postRea(ctx, "/rea/action", "{bad")).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", "[]")).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "bogus" })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "install", version: "@latest" })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "update", unknown: true })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "update", version: "7.2.0" })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "install", pin: "yes" })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "install", autoUpdate: "on" })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "install", clients: ["evil"] })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/action", { action: "install" }, pageHeaders(ctx, { Origin: "http://evil.example" }))).status, 403);
+  assert.equal((await fetch(`${ctx.base}/rea/action`, { method: "GET", headers: pageHeaders(ctx) })).status, 403);
+  assert.equal((await postRea(ctx, "/rea/action", JSON.stringify({ action: "update", pad: "x".repeat(5000) }))).status, 413);
+  assert.equal(calls.length, 0);
+
+  const ran = await postRea(ctx, "/rea/action", {
+    action: "install", version: "7.2.0", pin: true, autoUpdate: false, clients: ["dsh", "dsh"],
+  });
+  assert.equal(ran.status, 200);
+  assert.equal(ran.json.ok, true);
+  assert.equal(ran.json.credit.name, "Reverse Engineer Anything (REA)");
+  assert.deepEqual(calls, [{ action: "install", version: "7.2.0", pin: true, autoUpdate: false, clients: ["dsh"] }]);
+
+  for (const payload of [
+    { action: "update" },
+    { action: "rollback" },
+    { action: "remove" },
+    { action: "settings", autoUpdate: true },
+  ]) {
+    const response = await postRea(ctx, "/rea/action", payload);
+    assert.equal(response.status, 200, payload.action);
+    assert.equal(response.json.ok, true);
+  }
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const slow = await withCookie(t, {
+    rea: {
+      getStatus: async () => ({ enabled: false }),
+      action: async () => { entered(); await gate; return { ok: true }; },
+    },
+  });
+  const first = postRea(slow, "/rea/action", { action: "update" });
+  await started;
+  const second = await postRea(slow, "/rea/action", { action: "rollback" });
+  assert.equal(second.status, 409);
+  assert.equal(second.json.ok, false);
+  release();
+  assert.equal((await first).status, 200);
+
+  const failing = await withCookie(t, {
+    rea: { action: async () => { throw new Error("secret-token"); } },
+  });
+  const failed = await postRea(failing, "/rea/action", { action: "remove" });
+  assert.equal(failed.status, 500);
+  assert.equal(failed.json.error, "The REA action failed.");
+  assert.ok(!JSON.stringify(failed.json).includes("secret-token"));
+});
+
+test("POST /rea/identify returns the result and keeps a bounded recent list without file contents", async (t) => {
+  const seen = [];
+  const ctx = await withCookie(t, {
+    rea: {
+      getStatus: async () => ({ enabled: true, activeVersion: "7.2.0" }),
+      identify: async ({ filePath }) => {
+        seen.push(filePath);
+        if (filePath.endsWith("missing.bin")) {
+          const error = new Error("The file does not exist or cannot be read.");
+          error.code = "REA_INVALID_FILE";
+          throw error;
+        }
+        return {
+          ok: true,
+          cached: false,
+          inputHash: "a".repeat(64),
+          filePath,
+          reaVersion: "7.2.0",
+          providerVersions: { rea: "7.2.0" },
+          fileType: "text",
+          observations: ["SECRET_FILE_CONTENT_MARKER"],
+          evidence: [{ source: "bytes 0-4" }],
+          warnings: [],
+          unresolvedQuestions: [],
+        };
+      },
+    },
+  });
+  assert.equal((await postRea(ctx, "/rea/identify", { filePath: "" })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/identify", { filePath: "x", extra: 1 })).status, 400);
+  assert.equal((await postRea(ctx, "/rea/identify", "{bad")).status, 400);
+  assert.equal((await postRea(ctx, "/rea/identify", JSON.stringify({ filePath: "x".repeat(5000) }))).status, 413);
+  assert.equal((await postRea(ctx, "/rea/identify", { filePath: join(ctx.root, "sample.txt") }, pageHeaders(ctx, { Origin: "http://evil.example" }))).status, 403);
+
+  const first = await postRea(ctx, "/rea/identify", { filePath: join(ctx.root, "sample.txt") });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.ok, true);
+  assert.equal(first.json.inputHash, "a".repeat(64));
+  assert.equal(first.json.credit.name, "Reverse Engineer Anything (REA)");
+  assert.deepEqual(first.json.observations, ["SECRET_FILE_CONTENT_MARKER"]);
+
+  const missing = await postRea(ctx, "/rea/identify", { filePath: join(ctx.root, "missing.bin") });
+  assert.equal(missing.status, 400);
+  assert.equal(missing.json.ok, false);
+  assert.equal(missing.json.error, "The file does not exist or cannot be read.");
+
+  for (let index = 0; index < 12; index += 1) {
+    const response = await postRea(ctx, "/rea/identify", { filePath: join(ctx.root, `file-${index}.bin`) });
+    assert.equal(response.status, 200);
+  }
+  const status = await (await fetch(`${ctx.base}/rea`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.equal(status.recentIdentify.length, 10, "the recent identify list is bounded to ten entries");
+  assert.equal(status.recentIdentify.at(-1).fileName, "file-11.bin");
+  const recentText = JSON.stringify(status.recentIdentify);
+  assert.ok(!recentText.includes("SECRET_FILE_CONTENT_MARKER"), "recent history carries no file contents");
+  assert.ok(!recentText.includes(ctx.root.replaceAll("\\", "/")), "recent history carries no full paths");
+});
+
+test("POST /rea/identify uses the real identifyFile cache and returns 400 for an incompatible Node.js", async (t) => {
+  const reaStateDir = mkdtempSync(join(tmpdir(), "harness-rea-route-"));
+  t.after(() => rmSync(reaStateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  writeReaState(reaStateDir, {
+    ...defaultReaState(),
+    enabled: true,
+    managedBy: "hub",
+    activeVersion: "7.2.0",
+    installedVersions: ["7.2.0"],
+    licensePresent: true,
+  });
+  mkdirSync(join(reaStateDir, "local", "rea", "versions", "7.2.0"), { recursive: true });
+  const sample = join(reaStateDir, "sample.txt");
+  writeFileSync(sample, "sample bytes for identify\n");
+  let launches = 0;
+  const launcher = {
+    async identify() {
+      launches += 1;
+      return {
+        ok: true,
+        fileType: "text",
+        observations: ["identified by real adapter"],
+        evidence: [{ source: "bytes 0-5" }],
+      };
+    },
+  };
+  let ctx;
+  ctx = await withCookie(t, {
+    rea: {
+      getStatus: async () => ({ enabled: true, activeVersion: "7.2.0" }),
+      identify: ({ filePath }) => identifyFile({
+        stateDir: reaStateDir, filePath, launcher, nodeVersion: "24.22.1", now: ctx.now,
+      }),
+    },
+  });
+  const first = await postRea(ctx, "/rea/identify", { filePath: sample });
+  assert.equal(first.status, 200, first.text);
+  assert.equal(first.json.ok, true);
+  assert.equal(first.json.cached, false);
+  assert.equal(first.json.fileType, "text");
+  assert.deepEqual(first.json.observations, ["identified by real adapter"]);
+  assert.equal(first.json.credit.name, "Reverse Engineer Anything (REA)");
+  assert.equal(launches, 1);
+
+  const second = await postRea(ctx, "/rea/identify", { filePath: sample });
+  assert.equal(second.status, 200, second.text);
+  assert.equal(second.json.ok, true);
+  assert.equal(second.json.cached, true);
+  assert.equal(second.json.inputHash, first.json.inputHash);
+  assert.equal(launches, 1, "the second request is served from the real REA cache");
+  const cacheDir = join(reaStateDir, "local", "rea", "cache");
+  const cacheFiles = readdirSync(cacheDir);
+  assert.equal(cacheFiles.length, 1);
+  assert.equal(JSON.parse(readFileSync(join(cacheDir, cacheFiles[0]), "utf8")).savedAt, ctx.now());
+
+  const compatibility = "REA requires Node.js 24.22.1 or newer (Node 25 and newer also work); this computer has 24.18.0. For Node 24, REA requires 24.22.1 or newer. Leave the Hub's private Node installation alone.";
+  const blocked = await withCookie(t, {
+    rea: {
+      getStatus: async () => ({ enabled: true }),
+      identify: async () => {
+        const error = new Error(compatibility);
+        error.code = "REA_NODE_INCOMPATIBLE";
+        throw error;
+      },
+    },
+  });
+  const refused = await postRea(blocked, "/rea/identify", { filePath: sample });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.json.ok, false);
+  assert.equal(refused.json.error, compatibility);
+  assert.notEqual(refused.json.error, "Could not identify the file.");
+});
+
+test("POST /rea/identify maps REA_FILE_CHANGED to 409 and records the safe failure summary", async (t) => {
+  const message = "The file changed while REA was inspecting it. Try again.";
+  const ctx = await withCookie(t, {
+    rea: {
+      getStatus: async () => ({ enabled: true, activeVersion: "7.2.0" }),
+      identify: async () => {
+        const error = new Error(message);
+        error.code = "REA_FILE_CHANGED";
+        throw error;
+      },
+    },
+  });
+  const response = await postRea(ctx, "/rea/identify", { filePath: join(ctx.root, "sample.txt") });
+  assert.equal(response.status, 409);
+  assert.equal(response.json.ok, false);
+  assert.equal(response.json.error, message);
+  assert.equal(response.json.credit.name, "Reverse Engineer Anything (REA)");
+  const status = await (await fetch(`${ctx.base}/rea`, { headers: { Cookie: ctx.cookie } })).json();
+  assert.equal(status.recentIdentify.length, 1);
+  assert.equal(status.recentIdentify[0].ok, false);
+  assert.equal(status.recentIdentify[0].fileName, "sample.txt");
+  assert.equal(status.recentIdentify[0].error, message);
+  assert.ok(!status.recentIdentify[0].error.includes(ctx.root));
 });

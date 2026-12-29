@@ -25,6 +25,7 @@ Agent Hub comes with these skills:
 | `agent-hub-development` | Before you change, test or release Agent Hub itself |
 | `language-notes` | Before you write code in one language. It gives you a short page for that language only |
 | `skill-writing` | Before you write or change a skill. It says where a skill goes and what belongs in it |
+| `rea` | Before you install, update, troubleshoot or use Reverse Engineer Anything (REA) through Agent Hub |
 
 A skill can also have a `topics/` folder with one Markdown file per topic. Loading the skill lists them.
 `get_skills {"names":["language-notes/rust"]}` loads only that one, so an agent never pays for the others.

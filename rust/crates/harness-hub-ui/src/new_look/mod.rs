@@ -21,7 +21,9 @@ pub(crate) mod panel;
 mod pictures;
 pub(crate) mod plugins;
 pub(crate) mod presets;
+pub(crate) mod provider_icons;
 mod question;
+pub(crate) mod rea;
 mod samples;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
@@ -133,6 +135,7 @@ pub struct Window {
     plugins: plugins::Page,
     skills: skills::Page,
     tools: tools::Page,
+    rea: rea::Page,
     settings: settings::Page,
     changelog: changelog::Page,
     /// Stands in for the hub, in the trial.
@@ -158,6 +161,7 @@ impl Window {
             plugins: plugins::Page::default(),
             skills: skills::Page::default(),
             tools: tools::Page::default(),
+            rea: rea::Page::default(),
             settings: settings::Page::default(),
             changelog: changelog::Page::default(),
             trial: None,
@@ -300,7 +304,7 @@ impl Window {
                 let asked = page
                     .show(ui, |ui| self.presets.show(ui, look, &facts))
                     .inner;
-                self.app.apply_presets_action(asked);
+                self.app.apply_presets_action(asked, ui.ctx(), now_ms);
             }
             Page::Plugins => {
                 let facts = self.app.plugins_facts();
@@ -325,6 +329,14 @@ impl Window {
                     .inner;
                 if wants_again {
                     self.app.request(Request::Tools);
+                }
+            }
+            Page::Rea => {
+                let rea_page = &mut self.rea;
+                let rea_state = &mut self.app.rea;
+                let asked = page.show(ui, |ui| rea_page.show(ui, look, rea_state)).inner;
+                if let Some(asked) = asked {
+                    self.app.apply_rea_action(asked, ui.ctx(), now_ms);
                 }
             }
             Page::Settings => {
@@ -478,11 +490,15 @@ impl Window {
         covers: bool,
     ) -> Option<panel::Action> {
         let state = self.app.state.visible();
+        let provider = (content.kind != panel::model::Kind::Program)
+            .then(|| panel::model::node_provider(&self.all.trees, id))
+            .flatten();
         let facts = panel::Facts {
             id,
             content,
             call: id.strip_prefix("call:").and_then(|id| state.call(id)),
             is_moved: self.app.canvas.placed_at(id).is_some(),
+            provider,
         };
         if content.status == NodeStatus::Working {
             ui.ctx().request_repaint_after(Duration::from_secs(1)); // its time counts up
@@ -613,6 +629,7 @@ impl Window {
             }
             Action::AutoFit(is_on) => app.canvas.set_following(is_on),
             Action::Shortcuts => self.shortcuts.open(),
+            Action::Refresh => app.refresh_current_page(),
         }
     }
 

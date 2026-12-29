@@ -1,0 +1,1 @@
+Use before installing, updating, troubleshooting or using Reverse Engineer Anything (REA) through Agent Hub or Harness Hub to inspect binaries and files.

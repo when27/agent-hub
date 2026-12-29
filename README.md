@@ -54,6 +54,10 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
   the sidebar lists the other AI programs on your computer.
 - Its pages for [plugins, skills and tools](docs/agents.md#plugins-skills-and-tools) show what your agents can use and how often
   they do. Drop a Markdown file on the Skills page and it becomes a skill of your own.
+- Its **REA** page integrates [Reverse Engineer Anything (REA)](docs/rea.md) by **morluto and contributors** as an optional
+  tool for inspecting binaries and files, with versioned installs, daily updates, rollback and read-only file identification.
+- Presets let you search or type any specific model ID directly, every model shows its provider's icon (DeepSeek, Claude,
+  Gemini, OpenAI, Qwen, GLM and local providers), and the top bar has a **Refresh** button (`R`) for the active page.
 - Its native window also has a **Terminal** page with tabs, so you can keep your shell next to your agents.
 - `agent-hub status` tells you what is running, and `agent-hub stats` what your helpers have been doing
   and how many tokens they used.
@@ -163,6 +167,7 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 | `agent-hub history` | [Look back, repeat and undo](docs/history.md) |
 | `agent-hub plugins` | [Add skills, roles, formats and presets](docs/plugins.md) |
 | `agent-hub inspect FILE` | [See what is inside a file](docs/file-parsers.md) |
+| `agent-hub rea status\|check\|install\|update\|rollback\|remove\|settings\|identify` | [Manage and run Reverse Engineer Anything (REA)](docs/rea.md) |
 | `agent-hub check` | See whether a newer release is out |
 | `agent-hub variant auto\|js\|rust` | Choose between the browser page and the native window, and between JavaScript and native search |
 | `agent-hub terminal [--projects DIR]` | Open a terminal window in a project folder or the app folder |
@@ -202,6 +207,7 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 | [History, replay and undo](docs/history.md) | Keeping helper calls and putting files back |
 | [Plugins](docs/plugins.md) | Your own skills, roles, file formats and presets |
 | [Looking inside other files](docs/file-parsers.md) | Which files can be read, and how to add a format |
+| [Reverse Engineer Anything (REA)](docs/rea.md) | Optional binary and file inspection in Harness Hub, the manager and the terminal, with credits |
 | [Prompt safety](docs/prompt-safety.md) | What the hub puts into prompts and how it keeps text from posing as orders |
 | [Shared skills](docs/skills.md) | Writing skills and how each agent loads them |
 | [Project search](docs/project-search.md) | Search tools, indexing, privacy and troubleshooting |
@@ -212,6 +218,13 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 
 Setup notes for each app: [Claude Code](examples/claude-code.md), [Codex](examples/codex.md),
 [DeepSeek Harness](examples/deepseek-harness.md) and [Antigravity](examples/antigravity.mcp_config.json).
+
+## Credits
+
+- **[Reverse Engineer Anything (REA)](https://github.com/morluto/rea)** by **morluto and contributors**.
+  Copyright (c) 2026 morluto. [MIT License](https://github.com/morluto/rea/blob/main/LICENSE).
+  Published on npm as [`rea-agents`](https://www.npmjs.com/package/rea-agents). Agent Hub integrates REA as an optional,
+  separately installed tool and keeps its attribution in Harness Hub and Manage Agent Hub.
 
 ## License
 

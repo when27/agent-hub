@@ -15,6 +15,8 @@ pub struct Action {
     pub patch: Option<serde_json::Value>,
     pub refresh_models: bool,
     pub refresh_pipeline: bool,
+    /// Portable preset JSON to copy to the clipboard.
+    pub copy: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -48,7 +50,7 @@ pub(crate) fn parse_templates(pipeline: Option<&Value>) -> Vec<PresetTemplate> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelOption {
-    base: RoleOverride,
+    pub(crate) base: RoleOverride,
     pub(crate) efforts: Vec<String>,
     pub(crate) effort_default: String,
     pub(crate) text: String,

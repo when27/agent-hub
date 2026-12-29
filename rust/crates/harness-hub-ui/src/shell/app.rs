@@ -1,6 +1,7 @@
 //! What the window does apart from drawing: the connection, settings, selection, window level and bounds.
 
 use super::logic::{self, BoundsOutcome, BoundsReporter, SettingsTracker, ViewModel};
+use super::rea::Rea;
 use super::sidebar::{Mode, View};
 use super::terminal::{self, TerminalView};
 use crate::canvas::menu_popup::MenuStyle;
@@ -167,6 +168,8 @@ pub struct ShellApp {
     data: PageData,
     /// The Skills page's list and the texts that are open there.
     pub(crate) skills: Desk,
+    /// The REA page's parsed status, form choices and last identification.
+    pub(crate) rea: Rea,
     program_menu: Option<ProgramMenu>,
     program_menu_generation: u64,
     status_message: Option<String>,
@@ -179,6 +182,8 @@ pub struct ShellApp {
     /// Always-on-top is only re-applied once the server sent its settings; before that the startup
     /// line is the only source.
     settings_ready: bool,
+    /// A Canvas refresh asked for a new stream and still waits for its `synced` message.
+    pending_canvas_refresh: bool,
     pending_inner_size: Option<egui::Vec2>,
     pending_position: Option<egui::Pos2>,
 }
@@ -212,6 +217,7 @@ impl ShellApp {
             page: View::Canvas,
             data: PageData::default(),
             skills: Desk::default(),
+            rea: Rea::default(),
             program_menu: None,
             program_menu_generation: 0,
             status_message: None,
@@ -222,6 +228,7 @@ impl ShellApp {
             applied_theme: None,
             applied_always_on_top: Some(always_on_top),
             settings_ready: false,
+            pending_canvas_refresh: false,
             pending_inner_size,
             pending_position,
         }
@@ -248,6 +255,10 @@ impl ShellApp {
             }
             ClientEvent::Disconnected { .. } => {
                 self.connected = false;
+                if self.pending_canvas_refresh {
+                    self.pending_canvas_refresh = false;
+                    self.show_note("Could not refresh Canvas.", false, now_ms);
+                }
             }
             ClientEvent::Message(message) => {
                 if matches!(message.as_ref(), StreamMessage::Focus) {
@@ -260,6 +271,10 @@ impl ShellApp {
                     _ => None,
                 };
                 let applied = self.state.apply(*message, now_ms);
+                if applied.kind == AppliedKind::Synced && self.pending_canvas_refresh {
+                    self.pending_canvas_refresh = false;
+                    self.show_note("Refreshed Canvas.", false, now_ms);
+                }
                 if matches!(
                     applied.kind,
                     AppliedKind::Hello | AppliedKind::Settings | AppliedKind::Synced
@@ -416,13 +431,95 @@ impl ShellApp {
             View::Plugins => self.request(Request::Plugins(false)),
             View::Skills => self.request(Request::Skills),
             View::Tools => self.request(Request::Tools),
+            View::Rea if self.rea.loaded.data.is_none() && !self.rea.loaded.is_loading => {
+                self.request(Request::Rea { refresh: false });
+            }
             View::Changelog if self.data.changelog.is_none() => self.request(Request::Changelog),
             _ => {}
         }
     }
 
+    /// Reloads what the current page shows. A canvas refresh opens a new live stream so that the
+    /// hub sends its current state again.
+    pub(crate) fn refresh_current_page(&mut self) {
+        match self.page {
+            View::Canvas => {
+                self.pending_canvas_refresh = true;
+                self.client.send(ClientCommand::Reconnect);
+            }
+            View::Presets => {
+                self.request(Request::Models(true));
+                self.request(Request::Pipeline);
+            }
+            View::Plugins => self.request(Request::Plugins(true)),
+            View::Skills => self.request(Request::Skills),
+            View::Tools => self.request(Request::Tools),
+            View::Rea => self.request(Request::Rea { refresh: true }),
+            View::Changelog => self.request(Request::Changelog),
+            View::Settings => self.request(Request::CheckUpdate),
+            View::Terminal => {}
+        }
+    }
+
+    /// Does what the REA page asked for.
+    pub(crate) fn apply_rea_action(
+        &mut self,
+        action: crate::new_look::rea::Action,
+        ctx: &egui::Context,
+        now_ms: f64,
+    ) {
+        use crate::new_look::rea::Action;
+        match action {
+            Action::Refresh => self.request(Request::Rea { refresh: true }),
+            Action::Install {
+                version,
+                pin,
+                auto_update,
+            } => {
+                self.request(Request::ReaAction {
+                    body: json!({
+                        "action": "install",
+                        "version": version,
+                        "pin": pin,
+                        "autoUpdate": auto_update,
+                    }),
+                });
+            }
+            Action::Check => self.request(Request::ReaAction {
+                body: json!({ "action": "check" }),
+            }),
+            Action::Update => self.request(Request::ReaAction {
+                body: json!({ "action": "update" }),
+            }),
+            Action::Rollback => self.request(Request::ReaAction {
+                body: json!({ "action": "rollback" }),
+            }),
+            Action::Remove => self.request(Request::ReaAction {
+                body: json!({ "action": "remove" }),
+            }),
+            Action::Settings {
+                version,
+                pin,
+                auto_update,
+            } => {
+                self.request(Request::ReaAction {
+                    body: json!({
+                        "action": "settings",
+                        "version": version,
+                        "pin": pin,
+                        "autoUpdate": auto_update,
+                    }),
+                });
+            }
+            Action::Identify(file_path) => {
+                self.request(Request::ReaIdentify { file_path });
+            }
+            Action::Copy(text) => self.copy(text, ctx, now_ms),
+        }
+    }
+
     pub(crate) fn request(&mut self, request: Request) {
-        if matches!(request, Request::Update | Request::Restart) {
+        if matches!(&request, Request::Update | Request::Restart) {
             if self.leaving.is_some() || self.data.busy.is_some() {
                 return;
             }
@@ -447,6 +544,34 @@ impl ShellApp {
 
     fn send_request(&mut self, request: Request) {
         if matches!(request, Request::ClientUpdate(_)) {
+            self.client.send(ClientCommand::Request(request));
+            return;
+        }
+        if let Request::Rea { .. } = &request {
+            if !self.rea.start_status() {
+                return;
+            }
+            self.status_message = None;
+            self.client.send(ClientCommand::Request(request));
+            return;
+        }
+        if let Request::ReaIdentify { .. } = &request {
+            if !self.rea.start_identify() {
+                return;
+            }
+            self.status_message = None;
+            self.client.send(ClientCommand::Request(request));
+            return;
+        }
+        if let Request::ReaAction { body } = &request {
+            let action = body
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("action");
+            if !self.rea.start_action(action) {
+                return;
+            }
+            self.status_message = None;
             self.client.send(ClientCommand::Request(request));
             return;
         }
@@ -521,6 +646,20 @@ impl ShellApp {
     }
 
     fn response(&mut self, request: Request, result: Result<Value, String>, now_ms: f64) {
+        if let Request::Rea { .. } = &request {
+            self.rea.finish_status(result);
+            return;
+        }
+        if let Request::ReaAction { .. } = &request {
+            self.rea.finish_action(result);
+            self.request(Request::Rea { refresh: true });
+            return;
+        }
+        if let Request::ReaIdentify { .. } = &request {
+            self.rea.finish_identify(result);
+            self.request(Request::Rea { refresh: false });
+            return;
+        }
         if let Request::ClientUpdate(_) = request {
             let text = match result {
                 Ok(value) => value
@@ -548,7 +687,7 @@ impl ShellApp {
             Request::Tools => return self.data.tools.finish(result.and_then(Tools::parse)),
             _ => {}
         }
-        let busy_kind = busy_kind(request);
+        let busy_kind = busy_kind(&request);
         let owns_busy = busy_kind.is_some_and(|kind| self.data.busy == Some(kind));
         let data = &mut self.data;
         match request {
@@ -608,7 +747,10 @@ impl ShellApp {
                 | Request::ClientUpdate(_)
                 | Request::Plugins(_)
                 | Request::Skills
-                | Request::Tools => {}
+                | Request::Tools
+                | Request::Rea { .. }
+                | Request::ReaAction { .. }
+                | Request::ReaIdentify { .. } => {}
             },
             Err(message) => {
                 if matches!(request, Request::Models(_)) {
@@ -873,7 +1015,12 @@ impl ShellApp {
         }
     }
 
-    pub(crate) fn apply_presets_action(&mut self, action: super::presets::Action) {
+    pub(crate) fn apply_presets_action(
+        &mut self,
+        action: super::presets::Action,
+        ctx: &egui::Context,
+        now_ms: f64,
+    ) {
         if let Some(patch) = action.patch {
             self.save_patch(patch);
         }
@@ -882,6 +1029,9 @@ impl ShellApp {
         }
         if action.refresh_pipeline {
             self.request(Request::Pipeline);
+        }
+        if let Some(text) = action.copy {
+            self.copy(text, ctx, now_ms);
         }
     }
 
@@ -1105,6 +1255,9 @@ impl ShellApp {
         if actions.presets {
             self.navigate(View::Presets);
         }
+        if actions.refresh {
+            self.refresh_current_page();
+        }
         if self.page != View::Canvas {
             return;
         }
@@ -1307,6 +1460,7 @@ pub(crate) struct KeyActions {
     pub(crate) search: bool,
     pub(crate) sibling: Option<bool>,
     pub(super) presets: bool,
+    pub(super) refresh: bool,
     pub(crate) shortcuts: bool,
     pub(crate) clear_selection: bool,
     pub(super) toggle_sidebar: bool,
@@ -1354,6 +1508,7 @@ pub(super) fn read_keys(ctx: &egui::Context) -> KeyActions {
                 .retain(|e| !matches!(e,egui::Event::Text(t) if t=="/"));
         }
         actions.presets = consume_plain_key(input, egui::Key::P);
+        actions.refresh = consume_plain_key(input, egui::Key::R);
         actions.fit = consume_plain_key(input, egui::Key::F);
         actions.arrange = consume_plain_key(input, egui::Key::A);
         actions.zoom_in = consume_plain_key(input, egui::Key::Plus)
@@ -1505,7 +1660,7 @@ impl ShellApp {
     }
 }
 
-fn busy_kind(request: Request) -> Option<&'static str> {
+fn busy_kind(request: &Request) -> Option<&'static str> {
     match request {
         Request::CheckUpdate => Some("check"),
         Request::Update => Some("update"),

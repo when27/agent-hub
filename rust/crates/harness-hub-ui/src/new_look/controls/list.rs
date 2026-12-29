@@ -16,15 +16,12 @@ const ICON_GAP: f32 = 7.0;
 const EDGE: f32 = 5.0;
 const ROW_HEIGHT: f32 = 32.0;
 const MOST_ROWS: f32 = 8.0;
-const HEADING_HEIGHT: f32 = 26.0;
 /// Above and below the lines of an explained choice.
 const EXPLAINED_PAD: f32 = 7.0;
 
 /// A row of an open list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row<'a> {
-    /// A title over the choices below it, or a remark. Nobody can choose it.
-    Heading(&'a str),
     Choice(&'a str),
     /// A choice with a sentence about it.
     Explained(&'a str, &'a str),
@@ -83,7 +80,6 @@ pub fn list_of_rows(
 
 fn choice_of<'a>(row: &Row<'a>) -> Option<&'a str> {
     match *row {
-        Row::Heading(_) => None,
         Row::Choice(choice) | Row::Explained(choice, _) => Some(choice),
     }
 }
@@ -184,7 +180,6 @@ impl Shown<'_> {
             let mut index = 0;
             for row in self.rows {
                 let Some(choice) = choice_of(row) else {
-                    show_heading(ui, look, row, self.width);
                     continue;
                 };
                 if self.show_choice(ui, look, row, index, choice) {
@@ -258,17 +253,6 @@ impl Shown<'_> {
         }
         response.clicked()
     }
-}
-
-fn show_heading(ui: &mut Ui, look: &Look, row: &Row<'_>, width: f32) {
-    let Row::Heading(text) = *row else { return };
-    let (_, place) = ui.allocate_space(vec2(width, HEADING_HEIGHT));
-    let id = ui.make_persistent_id(("heading", text));
-    ui.interact(place, id, Sense::hover())
-        .widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    let word = layout(ui.painter(), text, SMALL, look.fg3, width - 2.0 * SIDE, 1);
-    let at = place.left_bottom() + vec2(SIDE, -word.size().y - 3.0);
-    paint_text(ui.painter(), at.round(), word);
 }
 
 /// One choice, cut where it gets too long, with an icon at its right end.

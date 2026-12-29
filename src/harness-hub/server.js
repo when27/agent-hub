@@ -25,6 +25,7 @@ import { createSessions, rememberRecent } from "./sessions.js";
 import { INVENTORY_LIMIT, appsOfChats, buildProcessInventory, mergeProcessInventory, openApps } from "./process-inventory.js";
 import { SNAPSHOT_TTL_MS, buildSnapshot, readSnapshot, removeSnapshot, writeSnapshot } from "./snapshot.js";
 import { createSkillRoutes } from "./skill-routes.js";
+import { createReaRoutes } from "./rea-routes.js";
 
 const HUB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -168,6 +169,7 @@ export function createWindowServer({
   toolsCacheTtlMs = 5 * 60 * 1000,
   readAppPlugins,
   pluginsCacheTtlMs = 5 * 60 * 1000,
+  rea,
   checkUpdate,
   checkUpdateOnLaunch = false,
   onRestart,
@@ -620,6 +622,11 @@ export function createWindowServer({
       });
     }
     return out;
+  }
+
+  /** True while any helper call is live, so background REA activation waits until sessions are idle. */
+  function isLiveCallRunning() {
+    return calls.some((call) => !call.end) || store.runningCallCount() > 0;
   }
 
   function refreshServers() {
@@ -1495,6 +1502,17 @@ export function createWindowServer({
     isExiting: () => exiting,
     now,
   });
+  const reaRoutes = createReaRoutes({
+    places: { stateDir, hubRoot },
+    json,
+    reply,
+    cookieOk,
+    origin: () => `http://127.0.0.1:${server.address()?.port}`,
+    isExiting: () => exiting,
+    rea,
+    isBusy: isLiveCallRunning,
+    now,
+  });
 
   const server = http.createServer((req, res) => {
     headers(res);
@@ -1529,6 +1547,9 @@ export function createWindowServer({
       else if (pathname === "/skills/text") pending = skillRoutes.skillTextRoute(res, req, url);
       else if (pathname === "/skills/save") pending = skillRoutes.skillsSaveRoute(res, req);
       else if (pathname === "/skills/remove") pending = skillRoutes.skillsRemoveRoute(res, req);
+      else if (pathname === "/rea") pending = reaRoutes.reaRoute(res, req, url);
+      else if (pathname === "/rea/action") pending = reaRoutes.reaActionRoute(res, req);
+      else if (pathname === "/rea/identify") pending = reaRoutes.reaIdentifyRoute(res, req);
       else if (pathname === "/update") pending = updateRoute(res, req, url);
       else if (pathname === "/restart") pending = restartRoute(res, req);
       else if (pathname === "/manager") pending = managerRoute(res, req);
@@ -1617,6 +1638,7 @@ export function createWindowServer({
     settings: () => settings,
     sessions: () => store.sessions(),
     runningCount: () => store.runningCallCount(),
+    isBusy: isLiveCallRunning,
     streamCount: () => streams.size,
     hubToken,
     viewToken,

@@ -2,7 +2,7 @@ import http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isTestRun, managerHome, openBrowser, root } from "./platform.js";
+import { isTestRun, loadReaModule, managerHome, openBrowser, reaDryRunMessage, root } from "./platform.js";
 import { actions } from "./manager.js";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,9 @@ import { startManagerPresence } from "./presence.js";
 import { isOwnConnection } from "./own-connection.js";
 import { appStatus, autoLaunchOn } from "./app.js";
 import { autoUpdateOn } from "./auto-update.js";
+
+const REA_CLIENT_IDS = ["dsh", "codex", "claude_code"];
+const REA_VERSION = /^\d+\.\d+\.\d+$/;
 
 const GUI_RUN_TIMEOUT_MS = 40 * 60 * 1000;
 const STEP_NAMES = {
@@ -32,7 +35,47 @@ const STEP_NAMES = {
   terminal: "Opening terminal",
   autolaunch: "Saving automatic opening",
   autoupdate: "Saving automatic updates",
+  rea: "Updating Reverse Engineer Anything (REA)",
 };
+
+const REA_STEP_NAMES = {
+  status: "Checking Reverse Engineer Anything (REA)",
+  check: "Checking for Reverse Engineer Anything (REA) updates",
+  install: "Installing Reverse Engineer Anything (REA)",
+  update: "Updating Reverse Engineer Anything (REA)",
+  rollback: "Rolling back Reverse Engineer Anything (REA)",
+  remove: "Removing Reverse Engineer Anything (REA)",
+  settings: "Saving Reverse Engineer Anything (REA) settings",
+};
+
+function validateReaRequest(body) {
+  const action = body.reaAction;
+  if (typeof action !== "string" || !["status", "check", "install", "update", "rollback", "remove", "settings"].includes(action)) {
+    return { error: "Choose a REA action." };
+  }
+  const version = body.version;
+  if (version !== undefined) {
+    if (typeof version !== "string") return { error: "Enter an exact REA version such as 7.2.0." };
+    if (!["install", "settings"].includes(action)) return { error: "A REA version only works with install or settings." };
+    const trimmed = version.trim();
+    if (!REA_VERSION.test(trimmed)) {
+      const shown = version.length > 40 ? version.slice(0, 40) : version;
+      return { error: `Invalid REA version "${shown}". Use an exact X.Y.Z version such as 7.2.0.` };
+    }
+  }
+  if (body.pin !== undefined && typeof body.pin !== "boolean") return { error: "Expected a pin choice." };
+  if (body.autoUpdate !== undefined && typeof body.autoUpdate !== "boolean") {
+    return { error: "Expected an automatic update choice." };
+  }
+  let clients;
+  if (body.clients !== undefined) {
+    if (!Array.isArray(body.clients) || body.clients.some((id) => typeof id !== "string" || !REA_CLIENT_IDS.includes(id))) {
+      return { error: "Unknown REA client selection." };
+    }
+    clients = [...new Set(body.clients)];
+  }
+  return { payload: { reaAction: action, version, pin: body.pin === true, autoUpdate: body.autoUpdate, clients } };
+}
 
 function appStep(platform) {
   if (platform === "darwin") return "Changing the Applications folder app";
@@ -139,6 +182,21 @@ async function buildStatus(options = {}, progress = null) {
       : typeof env.AGENT_HUB_PROJECTS_DIR === "string" && env.AGENT_HUB_PROJECTS_DIR
         ? env.AGENT_HUB_PROJECTS_DIR
         : undefined;
+  let rea = null;
+  const reaModule = await loadReaModule();
+  if (reaModule !== null) {
+    try {
+      rea = await reaModule.getReaStatus({
+        stateDir: stateBase,
+        refresh: false,
+        nodeVersion: process.versions.node,
+        env,
+        home: options.home,
+      });
+    } catch {
+      rea = null;
+    }
+  }
   return {
     notifications,
     firstRun,
@@ -151,6 +209,7 @@ async function buildStatus(options = {}, progress = null) {
     app: appStatus({ home: options.home, root: baseRoot, platform, env }),
     runtimeMode,
     clients,
+    rea,
     progress: currentProgress(progress),
   };
 }
@@ -238,6 +297,16 @@ export async function launch(open = true, run = runFresh, print = true, options 
         }));
       }
     }
+    let reaRequest;
+    let reaModule = null;
+    if (action === "rea") {
+      reaRequest = validateReaRequest(body);
+      if (reaRequest.error) return reply(400, JSON.stringify({ error: reaRequest.error }));
+      reaModule = await loadReaModule();
+      if (reaModule === null) {
+        return reply(501, JSON.stringify({ error: "REA support is not in this minimal copy." }));
+      }
+    }
     let selectedIds;
     let projects;
     try {
@@ -259,6 +328,14 @@ export async function launch(open = true, run = runFresh, print = true, options 
     if (busy) return reply(409);
     busy = true;
     try {
+      if (action === "rea" && dryRun === true && !["status", "check"].includes(reaRequest.payload.reaAction)) {
+        return reply(200, JSON.stringify([{
+          id: "rea",
+          message: reaDryRunMessage(reaRequest.payload.reaAction, reaRequest.payload.version),
+          status: "planned",
+          credit: reaModule.REA_CREDIT,
+        }]));
+      }
       timer?.refresh();
       if (action === "setup") {
         const events = [];
@@ -303,7 +380,11 @@ export async function launch(open = true, run = runFresh, print = true, options 
         return reply(200, JSON.stringify(events));
       }
       progress = {
-        step: action === "app" ? appStep(options.platform ?? process.platform) : STEP_NAMES[action] ?? "Working",
+        step: action === "app"
+          ? appStep(options.platform ?? process.platform)
+          : action === "rea"
+            ? REA_STEP_NAMES[reaRequest.payload.reaAction] ?? STEP_NAMES.rea
+            : STEP_NAMES[action] ?? "Working",
         started: Date.now(),
       };
       const payload = {
@@ -313,6 +394,14 @@ export async function launch(open = true, run = runFresh, print = true, options 
         local: local === true,
         embeddings: embeddings === true,
       };
+      if (action === "rea") {
+        payload.reaAction = reaRequest.payload.reaAction;
+        if (reaRequest.payload.version !== undefined) payload.version = reaRequest.payload.version;
+        payload.pin = reaRequest.payload.pin;
+        if (reaRequest.payload.autoUpdate !== undefined) payload.autoUpdate = reaRequest.payload.autoUpdate;
+        if (reaRequest.payload.clients !== undefined) payload.clients = reaRequest.payload.clients;
+        if (reaRequest.payload.reaAction === "update") payload.force = true;
+      }
       if (action === "clients" && selectedIds !== undefined) payload.clientIds = selectedIds;
       if (action === "terminal" && projects !== undefined) payload.projectsDir = projects;
       if (action === "cleanup" && confirmed === true) {

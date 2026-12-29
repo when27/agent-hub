@@ -54,7 +54,10 @@ test("health checks report node version and path and warn only for a missing nod
   assert.equal(node.status, "info");
   assert(node.message.includes(process.version));
   assert(node.message.includes(process.execPath));
-  assert.deepEqual(Object.keys(byId(checks)).sort(), ["config", "disk", "git", "node"]);
+  assert.deepEqual(Object.keys(byId(checks)).sort(), ["config", "disk", "git", "node", "rea"]);
+  assert.deepEqual(byId(checks).rea, {
+    id: "rea", status: "ok", message: "Not installed (optional — run agent-hub rea install).",
+  });
 
   const other = join(fx.base, "other-node.exe");
   fs.writeFileSync(other, "not started");
@@ -407,6 +410,50 @@ test("health checks use OneDrive environment variables as whole folders and case
     "comparison is case-sensitive outside Windows");
   assert.equal((await warnings("/data/state", "/data/company/state", { OneDrive: "/data/company" }, "linux"))[0].message.startsWith(
     "The state folder is inside a OneDrive folder."), true);
+});
+
+test("health checks report REA runtime, installation, registrations and optional providers separately", async (t) => {
+  const fx = fixture(t);
+  const status = {
+    enabled: true,
+    managedBy: "hub",
+    activeVersion: "7.2.0",
+    pinnedVersion: "7.2.0",
+    node: { ok: true, message: "Node.js 24.22.1 is compatible with REA." },
+    registrations: [{ client: "dsh", profile: "desktop", skipped: false }],
+    providers: [
+      { id: "radare2", available: true },
+      { id: "ghidra", available: false },
+    ],
+    pendingActivation: null,
+    pendingReview: null,
+    lastError: null,
+  };
+  const checks = (await healthChecks(baseContext(fx, { getReaStatus: async () => status })))
+    .filter((check) => check.id === "rea");
+  assert.ok(checks.every((check) => check.status !== "warning"), "a missing optional provider is not a Hub warning");
+  assert.ok(checks.some((check) => check.message === "REA runtime: Node.js 24.22.1 is compatible with REA."));
+  assert.ok(checks.some((check) => check.message === "REA 7.2.0 is installed (managed by Agent Hub), pinned to 7.2.0."));
+  assert.ok(checks.some((check) => check.message === "REA registrations: dsh (desktop)."));
+  assert.ok(checks.some((check) => check.message === "REA providers: radare2 available; ghidra unavailable (optional, dependent tasks stay off)."));
+
+  const badNode = await healthChecks(baseContext(fx, {
+    getReaStatus: async () => ({
+      ...status,
+      node: { ok: false, message: "For Node 24, REA requires 24.22.1 or newer. Leave the Hub's private Node installation alone." },
+      registrations: [],
+      providers: [],
+      pendingActivation: "7.3.0",
+      pendingReview: { version: "8.0.0", reason: "major" },
+      lastError: "staged version failed verification",
+    }),
+  }));
+  const lines = badNode.filter((check) => check.id === "rea");
+  assert.equal(lines.filter((check) => check.status === "warning").length, 2, "bad runtime and last error warn");
+  assert.ok(lines.some((check) => check.message.includes("No manager-created client registrations") || check.message.includes("no manager-created client registrations")));
+  assert.ok(lines.some((check) => check.message.includes("REA providers: none detected yet")));
+  assert.ok(lines.some((check) => check.message.includes("staged and activates")));
+  assert.ok(lines.some((check) => check.message.includes("needs review before installing (major)")));
 });
 
 test("health checks ignore project folders that only contain a synced service word in the middle of a name", async (t) => {

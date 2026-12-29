@@ -16,6 +16,7 @@ import * as skillsPage from "../../src/harness-hub/page/new-look/skills-model.js
 import * as toolsPage from "../../src/harness-hub/page/new-look/tools-model.js";
 import * as teams from "../../src/harness-hub/page/new-look/presets-model.js";
 import * as settingsPage from "../../src/harness-hub/page/new-look/settings-model.js";
+import * as providerIcons from "../../src/harness-hub/page/new-look/provider-icons.js";
 
 export const FIXED_NOW = 1_700_000_000_000; // the Rust functions take the time as an argument
 const here = dirname(fileURLToPath(import.meta.url));
@@ -923,6 +924,114 @@ function toolsFixture() {
   return { data, names: toolsPage.toolNames(data), lists: ["", "find", "codex ask", "zzz"].map((query) => ({ query, folders: toolsPage.toolFolders(data, query) })) };
 }
 
+function providerFixture() {
+  const detectInputs = [
+    "deepseek-v3", { model: "deepseek-r1" }, "claude-opus-4-6", { agent: "claude", model: "opus" },
+    "gemini-2.5-pro", "gpt-5.4", { agent: "codex" }, "qwen3-max", "glm-5.4",
+    { model: "claude-opus", agent: "codex" }, { agent: "antigravity", model: "custom-model" },
+    { provider: "ollama" }, { provider: "lm-studio" }, { provider: "deepseek" }, { agent: "qwen" },
+    { agent: "glm" }, { agent: "acme", model: "mystery" }, "", null,
+    { agent: "deepseek", alibaba: true }, { provider: "google" }, { agent: "lmstudio" },
+    { model: "o1-mini" }, { label: "Claude Sonnet" }, { model: "chatglm4" }, { model: "sonnet" },
+    { agent: "dsh" }, { label: "Neon 5" }, { model: "openai/model" },
+    { label: "LM Studio" },
+  ];
+  const detect = detectInputs.map((input) => ({ input, expected: providerIcons.providerForModel(input) }));
+  const inferCases = [
+    ["claude-opus-4-6", ""], ["deepseek-v3", ""], ["gemini-2.5-pro", ""], ["gpt-5.4", ""],
+    ["qwen3-max", ""], ["glm-5.4", ""], ["antigravity", ""], ["mystery-model", "claude"],
+    ["mystery-model", "nonsense"], ["", "gemini"], ["   ", ""],
+  ];
+  const infer = inferCases.map(([model, fallback]) => ({
+    model, fallback, expected: teams.inferAgentForModel(model, fallback || undefined),
+  }));
+  const customCases = [
+    ["claude-opus-4-6", "", "", ""],
+    ["codex:gpt-5.4", "", "", "high"],
+    ["gpt-5.4", "claude", "", ""],
+    ["mystery-model", "", "gemini", ""],
+    ["  qwen3-max  ", "", "", ""],
+    ["", "", "", ""],
+    ["   ", "", "", ""],
+    ["claude opus", "", "", ""],
+    ["x".repeat(141), "", "", ""],
+    ["bad\u0001model", "", "", ""],
+    ["codex:", "", "", ""],
+    ["CLAUDE:opus", "", "", ""],
+    ["agent:model", "qwen", "", ""],
+    ["claude-opus-4-6", "", "", "max"],
+  ];
+  const custom = customCases.map(([input, selectedAgent, fallbackAgent, existingEffort]) => ({
+    input,
+    selectedAgent,
+    fallbackAgent: fallbackAgent || "deepseek",
+    existingEffort,
+    expected: teams.buildCustomModelOverride(input, selectedAgent, fallbackAgent || "deepseek", existingEffort),
+  }));
+  const models = {
+    workers: [
+      { agent: "claude", model: "opus", label: "Opus 5.5" },
+      { agent: "deepseek", provider: "alibaba", model: "deepseek-v3", label: "DeepSeek V3" },
+      { agent: "qwen", alibaba: true, label: "Qwen Max" },
+    ],
+    auditors: [{ agent: "gemini", model: "helium", label: "Helium" }],
+    agents: [{ agent: "claude", title: "Claude Code" }],
+  };
+  const catalog = teams.modelCatalog({ ...models, loading: false });
+  const groups = teams.modelChoice("low", "presetWorker", {}, catalog).groups;
+  const queries = ["", "opus", "DEEPSEEK-v3", "qwen", "claude code", "nothing-matches", "opus 5.5", "alibaba"];
+  const filters = queries.map((query) => ({ query, expected: teams.filterModelGroups(groups, query) }));
+  const choiceCases = [
+    { preset: "low", key: "presetWorker", settings: {}, provider: "deepseek", agent: "deepseek" },
+    {
+      preset: "low", key: "presetWorker", settings: { presetWorker: { agent: "claude", model: "opus" } },
+      provider: "claude", agent: "claude",
+    },
+    {
+      preset: "low", key: "presetWorker", settings: { presetWorker: { agent: "codex", model: "gpt-5.4" } },
+      provider: "openai", agent: "codex",
+    },
+    {
+      preset: "high", key: "presetWorker", settings: { presetWorker: { agent: "gemini", model: "not-offered" } },
+      provider: "gemini", agent: "gemini",
+    },
+    {
+      preset: "low", key: "presetWorker", settings: { presetWorker: { agent: "qwen", model: "qwen3" } },
+      provider: "qwen", agent: "qwen",
+    },
+  ].map((one) => ({
+    ...one,
+    expected: {
+      provider: teams.providerForChoice(one.preset, one.key, one.settings, catalog),
+      agent: teams.defaultAgentForRole(one.preset, one.key, one.settings),
+    },
+  }));
+  const portableSettings = [
+    {
+      preset: "low",
+      presetWorker: { agent: "deepseek", model: "deepseek-v3", effort: "high", label: "Local label" },
+      presetReader: null,
+      presetAuditor: { agent: "claude", model: "opus" },
+    },
+    {},
+  ];
+  const portable = portableSettings.map((settings) => ({
+    settings, expected: JSON.parse(teams.portablePresetJson(settings)),
+  }));
+  return {
+    agents: teams.CUSTOM_AGENTS.map((agent) => ({ ...agent })),
+    efforts: [...teams.CUSTOM_EFFORTS],
+    detect,
+    infer,
+    custom,
+    models,
+    groups,
+    filters,
+    choiceCases,
+    portable,
+  };
+}
+
 export const FIXTURES = {
   "layout.json": layoutFixture,
   "model.json": modelFixture,
@@ -930,6 +1039,7 @@ export const FIXTURES = {
   "frame.json": frameFixture,
   "changelog.json": changelogFixture,
   "presets.json": presetsFixture,
+  "provider-icons.json": providerFixture,
   "panel.json": panelFixture,
   "settings.json": settingsFixture,
   "plugins.json": pluginsFixture,

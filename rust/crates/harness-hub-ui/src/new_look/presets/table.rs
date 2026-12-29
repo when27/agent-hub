@@ -1,19 +1,27 @@
 //! Who does what, and with which model.
 
 use super::super::badge::plate;
-use super::super::controls::{Button, Row, list, list_id, list_of_rows};
-use super::super::theme::{Look, MONO, SMALL, STRONG, TEXT, TextKind, layout};
-use super::super::{icon, paint_text};
+use super::super::controls::{Button, Field, field_box, list, list_id};
+use super::super::provider_icons::{Provider, paint_provider_icon, provider_for_model};
+use super::super::theme::{Look, MENU, MONO, SMALL, STRONG, TEXT, TextKind, layout};
+use super::super::{icon, motion, paint_text};
+use super::Picker;
 use super::cards::{BADGE, BADGE_CORNERS};
 use super::model::{
-    Catalog, ModelChoice, TeamModel, TeamRow, changed_count, choose_effort, choose_model,
-    model_catalog, model_choice, models_note, table_titles, team_table,
+    CUSTOM_AGENTS, Catalog, ChoiceGroup, ChoiceOption, CustomModelResult, ModelChoice, TeamModel,
+    TeamRow, build_custom_model_override, changed_count, choose_effort, choose_model,
+    default_agent_for_role, filter_model_groups, infer_agent_for_model, model_catalog,
+    model_choice, models_note, portable_preset_json, provider_for_choice, table_titles, team_table,
 };
 use super::page::{HEAD_GAP, child, show_head, show_lead, show_note, speak};
 use super::{Facts, Room, refresh_button};
 use crate::shell::presets::Action;
-use eframe::egui::{Color32, Galley, Pos2, Rect, Ui, pos2, vec2};
-use hub_protocol::{RoleKey, RoleOverride};
+use eframe::egui::{
+    Align, Color32, CursorIcon, Frame, Galley, Id, Key, Layout, Modifiers, Painter, Popup,
+    PopupCloseBehavior, Pos2, Rect, RectAlign, Role, ScrollArea, Sense, SetOpenCommand, Shadow,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
+};
+use hub_protocol::{HubSettings, PresetId, RoleKey, RoleOverride};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -29,6 +37,22 @@ const LIST_HEIGHT: f32 = 30.0;
 const LIST_GAP: f32 = 6.0;
 const EFFORT_WIDTH: f32 = 152.0;
 
+const PICKER_ICON: f32 = 16.0;
+const PICKER_SIDE: f32 = 8.0;
+const PICKER_GAP: f32 = 6.0;
+const PICKER_CARET: f32 = 14.0;
+const OPTION_ICON: f32 = 15.0;
+const OPTION_ROW: f32 = 30.0;
+const GROUP_ROW: f32 = 24.0;
+const BADGE_HEIGHT: f32 = 16.0;
+const BADGE_PAD: f32 = 5.0;
+const CHIP_ICON: f32 = 13.0;
+const CHIP_HEIGHT: f32 = 24.0;
+const POPUP_WIDTH: f32 = 380.0;
+const POPUP_EDGE: f32 = 8.0;
+const POPUP_LIST_HEIGHT: f32 = 300.0;
+const POPUP_GAP: f32 = 6.0;
+
 /// Returns whether the models of the other presets are open now.
 pub fn show(
     ui: &mut Ui,
@@ -36,6 +60,7 @@ pub fn show(
     facts: &Facts<'_>,
     room: Room,
     others_open: bool,
+    picker: &mut Picker,
     action: &mut Action,
 ) -> bool {
     let preset = facts.settings.preset;
@@ -71,7 +96,7 @@ pub fn show(
         focus: first.filter(|_| needs_focus),
     };
     if !team.rows.is_empty() {
-        table.show(ui, &team.rows, action);
+        table.show(ui, &team.rows, picker, action);
     }
 
     ui.add_space(12.0);
@@ -85,7 +110,7 @@ pub fn show(
     let changed = changed_count(facts.settings, &keys);
     let others_open = others_open != show_fold(ui, look, &titles.others, others_open, changed);
     if others_open {
-        table.show(ui, &team.others, action);
+        table.show(ui, &team.others, picker, action);
     }
     others_open
 }
@@ -98,20 +123,42 @@ fn show_table_head(
     title: &str,
     action: &mut Action,
 ) -> bool {
-    let mut refresh = refresh_button("Refresh models");
-    let reset = Button::quiet("Reset all").with_icon(icon::RESET);
+    let copy_full = Button::quiet("Copy preset").with_icon(icon::COPY);
+    let reset_full = Button::quiet("Reset all").with_icon(icon::RESET);
+    let refresh_full = refresh_button("Refresh models");
     let is_changed = changed_count(facts.settings, &RoleKey::ALL) > 0;
-    let reset_width = if is_changed {
-        HEAD_GAP + reset.size(ui).x
+    let reset_width = |size: f32| if is_changed { HEAD_GAP + size } else { 0.0 };
+    let full_width = copy_full.size(ui).x
+        + HEAD_GAP
+        + reset_width(reset_full.size(ui).x)
+        + HEAD_GAP
+        + refresh_full.size(ui).x;
+    let compact = full_width > ui.available_width();
+    let copy = if compact {
+        Button::icon(icon::COPY, "Copy preset")
     } else {
-        0.0
+        copy_full
     };
-    let mut width = refresh.size(ui).x + reset_width;
-    if width > ui.available_width() {
-        refresh = Button::icon(icon::REFRESH, "Refresh models");
-        width = refresh.size(ui).x + reset_width;
-    }
+    let reset = if compact {
+        Button::quiet("").with_icon(icon::RESET).named("Reset all")
+    } else {
+        reset_full
+    };
+    let refresh = if compact {
+        Button::icon(icon::REFRESH, "Refresh models")
+    } else {
+        refresh_full
+    };
+    let width =
+        copy.size(ui).x + HEAD_GAP + reset_width(reset.size(ui).x) + HEAD_GAP + refresh.size(ui).x;
     show_head(ui, look, title, width, |ui| {
+        let copied = copy
+            .show(ui, look)
+            .on_hover_text("Copy this preset as portable JSON for another Harness Hub")
+            .clicked();
+        if copied {
+            action.copy = Some(portable_preset_json(facts.settings));
+        }
         let is_reset = is_changed
             && reset
                 .show(ui, look)
@@ -181,13 +228,13 @@ struct Table<'a> {
 }
 
 impl Table<'_> {
-    fn show(&self, ui: &mut Ui, rows: &[TeamRow], action: &mut Action) {
+    fn show(&self, ui: &mut Ui, rows: &[TeamRow], picker: &mut Picker, action: &mut Action) {
         ui.add_space(10.0);
         if self.room == Room::Wide {
             self.show_titles(ui, rows.iter().any(|row| row.count.is_some()));
         }
         for row in rows {
-            self.show_row(ui, row, action);
+            self.show_row(ui, row, picker, action);
         }
     }
 
@@ -208,7 +255,7 @@ impl Table<'_> {
         }
     }
 
-    fn show_row(&self, ui: &mut Ui, row: &TeamRow, action: &mut Action) {
+    fn show_row(&self, ui: &mut Ui, row: &TeamRow, picker: &mut Picker, action: &mut Action) {
         let settings = self.facts.settings;
         let choices: Vec<(&TeamModel, ModelChoice)> = row
             .models
@@ -302,7 +349,7 @@ impl Table<'_> {
                 pos2(place.left() + models_at.x, top).round(),
                 pos2(place.right(), top + height).round(),
             );
-            if let Some(chosen) = self.show_choice(ui, model, choice, place) {
+            if let Some(chosen) = self.show_choice(ui, model, choice, place, picker) {
                 action.patch = Some(json!({ model.key.setting_name(): chosen }));
             }
             top += height + LIST_GAP;
@@ -325,10 +372,12 @@ impl Table<'_> {
         model: &TeamModel,
         choice: &ModelChoice,
         place: Rect,
+        picker: &mut Picker,
     ) -> Option<Option<RoleOverride>> {
         let (key, settings) = (model.key, self.facts.settings);
         let is_changed = !choice.value.is_empty();
-        let has_effort = is_changed && !choice.efforts.is_empty();
+        let efforts: Vec<ChoiceOption> = choice.efforts.clone();
+        let has_effort = is_changed && !efforts.is_empty();
         let is_below = self.room == Room::Tiny;
         let reset_width = LIST_HEIGHT;
         let effort_width = match (has_effort, is_below) {
@@ -347,13 +396,18 @@ impl Table<'_> {
         let mut ui = child(ui, key.setting_name(), place);
         let model_name = format!("{}: model", model.label);
         let model_list = list_id(&ui, &model_name);
-        if self.focus == Some(key) {
-            ui.memory_mut(|memory| memory.request_focus(model_list));
-        }
-        let (rows, values, chosen) = model_rows(choice);
-        let picked = list_of_rows(&mut ui, self.look, &model_name, &rows, chosen, model_width);
-        let mut answer =
-            picked.map(|index| choose_model(key, values[index], settings, self.catalog));
+        let mut answer = show_picker(
+            &mut ui,
+            self.look,
+            key,
+            settings,
+            self.catalog,
+            model.label,
+            choice,
+            model_width,
+            self.focus == Some(key),
+            picker,
+        );
         if !is_changed {
             return answer;
         }
@@ -367,9 +421,9 @@ impl Table<'_> {
         ui.spacing_mut().item_spacing.x = LIST_GAP;
         if has_effort {
             let name = format!("{}: effort", model.label);
-            let texts: Vec<&str> = choice.efforts.iter().map(|one| one.text.as_str()).collect();
-            let mut efforts = choice.efforts.iter();
-            let now = efforts.position(|one| one.value == choice.effort);
+            let texts: Vec<&str> = efforts.iter().map(|one| one.text.as_str()).collect();
+            let mut levels = efforts.iter();
+            let now = levels.position(|one| one.value == choice.effort);
             if let Some(index) = list(
                 &mut ui,
                 self.look,
@@ -378,7 +432,7 @@ impl Table<'_> {
                 now.unwrap_or(0),
                 effort_width,
             ) {
-                answer = Some(choose_effort(key, &choice.efforts[index].value, settings));
+                answer = Some(choose_effort(key, &efforts[index].value, settings));
             }
         }
         let name = format!("{}: back to the default", model.label);
@@ -391,25 +445,683 @@ impl Table<'_> {
     }
 }
 
-/// The rows of a list of models, the value of each choice, and which one is chosen.
-fn model_rows(choice: &ModelChoice) -> (Vec<Row<'_>>, Vec<&str>, usize) {
-    let mut rows = vec![Row::Choice(&choice.default_text)];
-    let mut values = vec![""];
-    if let Some(unknown) = &choice.unknown {
-        rows.push(Row::Choice(&unknown.text));
-        values.push(&unknown.value);
+enum PickerOutcome {
+    Chosen(Option<RoleOverride>),
+    Close,
+}
+
+#[derive(Debug, Clone)]
+struct FlatOption {
+    value: String,
+    text: String,
+    provider: Provider,
+    is_custom: bool,
+    is_selected: bool,
+}
+
+enum DisplayRow {
+    Option { flat: usize },
+    Group(String),
+    Hint(String),
+    Empty(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_picker(
+    ui: &mut Ui,
+    look: &Look,
+    key: RoleKey,
+    settings: &HubSettings,
+    catalog: &Catalog,
+    label: &str,
+    choice: &ModelChoice,
+    width: f32,
+    wants_focus: bool,
+    picker: &mut Picker,
+) -> Option<Option<RoleOverride>> {
+    let (_, place) = ui.allocate_space(vec2(width, LIST_HEIGHT));
+    let model_name = format!("{label}: model");
+    let trigger_id = list_id(ui, &model_name);
+    let just_focused = wants_focus || std::mem::take(&mut picker.focus_trigger);
+    if just_focused {
+        ui.memory_mut(|memory| memory.request_focus(trigger_id));
     }
-    if !choice.hint.is_empty() {
-        rows.push(Row::Heading(choice.hint));
+    let response = ui
+        .interact(place, trigger_id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let (text, provider, is_custom) = describe(key, settings, choice);
+    let response = response.on_hover_text(format!("{} — {text}", provider.label()));
+    let popup_id = Popup::default_response_id(&response);
+    let is_popup_open = Popup::is_id_open(ui.ctx(), popup_id);
+    if picker.open == Some(key) && !is_popup_open {
+        picker.close();
     }
-    for group in &choice.groups {
-        rows.push(Row::Heading(&group.label));
-        for option in &group.options {
-            rows.push(Row::Choice(&option.text));
-            values.push(&option.value);
+
+    let mut opened_this_frame = false;
+    if picker.open != Some(key) && !just_focused {
+        let clicked = response.clicked();
+        let mut arrow: i32 = 0;
+        let mut enter = false;
+        let mut space = false;
+        if response.has_focus() {
+            ui.input_mut(|input| {
+                if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    arrow = 1;
+                } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    arrow = -1;
+                } else if input.consume_key(Modifiers::NONE, Key::Enter) {
+                    enter = true;
+                } else if input.consume_key(Modifiers::NONE, Key::Space) {
+                    space = true;
+                }
+            });
+        }
+        if clicked || arrow != 0 || enter || space {
+            opened_this_frame = true;
+            let by_key = arrow != 0 || enter || space;
+            picker.open = Some(key);
+            picker.query.clear();
+            picker.selected_agent = None;
+            picker.focus_search = clicked && !by_key;
+            picker.highlight = if clicked || enter || space {
+                None
+            } else {
+                let flat = flat_options(
+                    settings.preset,
+                    key,
+                    settings,
+                    catalog,
+                    choice,
+                    &choice.groups,
+                    "",
+                );
+                Some(current_index(&flat, choice))
+            };
+            picker.scroll_highlight = by_key;
         }
     }
-    let is_chosen = |value: &&str| *value == choice.value;
-    let chosen = values.iter().position(is_chosen).unwrap_or(0);
-    (rows, values, chosen)
+
+    let shape = field_box(ui, look, place, &response, false);
+    ui.painter().add(shape);
+    paint_trigger(ui.painter(), look, place, provider, &text, is_custom);
+    response.widget_info(|| WidgetInfo {
+        current_text_value: Some(text.clone()),
+        ..WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), &model_name)
+    });
+
+    let mut answer = None;
+    if picker.open == Some(key) {
+        let popup_width = POPUP_WIDTH
+            .min(ui.ctx().content_rect().width() - 2.0 * POPUP_EDGE)
+            .max(160.0);
+        let label_owned = label.to_owned();
+        let outcome = Popup::from_response(&response)
+            .open_memory(opened_this_frame.then_some(SetOpenCommand::Bool(true)))
+            .align(RectAlign::BOTTOM_END)
+            .gap(4.0)
+            .width(popup_width)
+            .layout(Layout::top_down(Align::Min))
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .accessible_name(format!("{label}: models"))
+            .frame(
+                Frame::new()
+                    .fill(look.raised)
+                    .stroke(Stroke::new(1.0, look.line))
+                    .corner_radius(8)
+                    .inner_margin(POPUP_EDGE)
+                    .shadow(Shadow {
+                        offset: [0, 3],
+                        blur: 0,
+                        spread: 0,
+                        color: look.shadow,
+                    }),
+            )
+            .show(|ui| {
+                show_picker_body(
+                    ui,
+                    look,
+                    key,
+                    settings,
+                    catalog,
+                    &label_owned,
+                    choice,
+                    picker,
+                    popup_id,
+                    opened_this_frame,
+                )
+            })
+            .and_then(|shown| shown.inner);
+        match outcome {
+            Some(PickerOutcome::Chosen(value)) => {
+                answer = Some(value);
+                ui.memory_mut(|memory| memory.request_focus(trigger_id));
+            }
+            Some(PickerOutcome::Close) => {
+                ui.memory_mut(|memory| memory.request_focus(trigger_id));
+            }
+            None => {}
+        }
+        if picker.open == Some(key) && !Popup::is_id_open(ui.ctx(), popup_id) {
+            picker.close();
+        }
+    }
+    answer
+}
+
+fn paint_trigger(
+    painter: &Painter,
+    look: &Look,
+    place: Rect,
+    provider: Provider,
+    text: &str,
+    is_custom: bool,
+) {
+    let middle = place.center().y.round();
+    let icon_rect = Rect::from_center_size(
+        pos2(place.left() + PICKER_SIDE + PICKER_ICON / 2.0, middle),
+        Vec2::splat(PICKER_ICON),
+    );
+    paint_provider_icon(painter, icon_rect, provider, look.inset, look.fg);
+    let text_left = place.left() + PICKER_SIDE + PICKER_ICON + PICKER_GAP;
+    let caret_center = pos2(place.right() - PICKER_SIDE - PICKER_CARET / 2.0, middle);
+    icon::CARET_DOWN.paint(painter, caret_center, PICKER_CARET, look.fg2);
+    let mut text_right = caret_center.x - PICKER_CARET / 2.0 - PICKER_GAP;
+    if is_custom {
+        let word = layout(painter, "Custom", SMALL, look.accent_line, f32::INFINITY, 1);
+        let badge_width = word.size().x + 2.0 * BADGE_PAD;
+        let badge = Rect::from_min_size(
+            pos2(text_right - badge_width, middle - BADGE_HEIGHT / 2.0).round(),
+            vec2(badge_width, BADGE_HEIGHT),
+        );
+        painter.rect_filled(badge, 4, look.inset);
+        paint_text(
+            painter,
+            (badge.min + vec2(BADGE_PAD, (BADGE_HEIGHT - word.size().y) / 2.0)).round(),
+            word,
+        );
+        text_right = badge.left() - PICKER_GAP;
+    }
+    let room = (text_right - text_left).max(1.0);
+    let word = layout(painter, text, TEXT, look.fg, room, 1);
+    let at = pos2(text_left, (middle - word.size().y / 2.0).round());
+    paint_text(painter, at.round(), word);
+}
+
+fn describe(
+    key: RoleKey,
+    settings: &HubSettings,
+    choice: &ModelChoice,
+) -> (String, Provider, bool) {
+    if let Some(unknown) = &choice.unknown
+        && choice.value == unknown.value
+    {
+        let provider = match settings.role(key) {
+            Some(saved) => provider_for_model(
+                Some(&saved.agent),
+                saved.model.as_deref(),
+                saved.provider.as_deref(),
+                saved.label.as_deref(),
+                saved.alibaba == Some(true),
+            ),
+            None => provider_for_model(None, None, None, Some(&unknown.text), false),
+        };
+        return (unknown.text.clone(), provider, true);
+    }
+    if !choice.value.is_empty() {
+        for group in &choice.groups {
+            if let Some(found) = group
+                .options
+                .iter()
+                .find(|option| option.value == choice.value)
+            {
+                return (found.text.clone(), found.provider, false);
+            }
+        }
+    }
+    (
+        choice.default_text.clone(),
+        provider_for_model(None, None, None, Some(&choice.default_text), false),
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flat_options(
+    preset: Option<PresetId>,
+    key: RoleKey,
+    settings: &HubSettings,
+    catalog: &Catalog,
+    choice: &ModelChoice,
+    groups: &[ChoiceGroup],
+    query: &str,
+) -> Vec<FlatOption> {
+    let mut flat = vec![FlatOption {
+        value: String::new(),
+        text: choice.default_text.clone(),
+        provider: provider_for_model(None, None, None, Some(&choice.default_text), false),
+        is_custom: false,
+        is_selected: choice.value.is_empty(),
+    }];
+    let needle = query.trim().to_lowercase();
+    if let Some(unknown) = &choice.unknown {
+        let text = format!("{} {}", unknown.text, unknown.value).to_lowercase();
+        if needle.is_empty() || text.contains(&needle) {
+            flat.push(FlatOption {
+                value: unknown.value.clone(),
+                text: unknown.text.clone(),
+                provider: provider_for_choice(preset, key, settings, catalog),
+                is_custom: true,
+                is_selected: choice.value == unknown.value,
+            });
+        }
+    }
+    for group in groups {
+        for option in &group.options {
+            flat.push(FlatOption {
+                value: option.value.clone(),
+                text: option.text.clone(),
+                provider: option.provider,
+                is_custom: false,
+                is_selected: option.value == choice.value && !choice.value.is_empty(),
+            });
+        }
+    }
+    flat
+}
+
+fn current_index(flat: &[FlatOption], choice: &ModelChoice) -> usize {
+    flat.iter()
+        .position(|option| option.value == choice.value)
+        .unwrap_or(0)
+}
+
+fn move_highlight(current: Option<usize>, count: usize, delta: i32) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let next = match current {
+        None if delta > 0 => 0,
+        None => count - 1,
+        Some(index) => {
+            let count = count as i64;
+            (index as i64 + i64::from(delta) + count).rem_euclid(count) as usize
+        }
+    };
+    Some(next)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_picker_body(
+    ui: &mut Ui,
+    look: &Look,
+    key: RoleKey,
+    settings: &HubSettings,
+    catalog: &Catalog,
+    label: &str,
+    choice: &ModelChoice,
+    picker: &mut Picker,
+    popup_id: Id,
+    opened_this_frame: bool,
+) -> Option<PickerOutcome> {
+    let width = ui.available_width().max(1.0);
+    ui.spacing_mut().item_spacing.y = POPUP_GAP;
+    let search_name = format!("{label}: search models");
+    let search = Field::new(&search_name, &mut picker.query)
+        .hint("Search or type a model ID…")
+        .show(ui, look);
+    let search_id = search.id;
+    if !opened_this_frame && std::mem::take(&mut picker.focus_search) {
+        search.request_focus();
+    }
+    if search.changed() {
+        picker.highlight = None;
+    }
+
+    let groups = filter_model_groups(&choice.groups, &picker.query);
+    let flat = flat_options(
+        settings.preset,
+        key,
+        settings,
+        catalog,
+        choice,
+        &groups,
+        &picker.query,
+    );
+    let mut display = vec![DisplayRow::Option { flat: 0 }];
+    let mut flat_index = 1;
+    if flat.len() > 1 && flat[1].is_custom {
+        display.push(DisplayRow::Option { flat: flat_index });
+        flat_index += 1;
+    }
+    if !choice.hint.is_empty() {
+        display.push(DisplayRow::Hint(choice.hint.to_owned()));
+    }
+    for group in &groups {
+        display.push(DisplayRow::Group(group.label.clone()));
+        for _ in &group.options {
+            display.push(DisplayRow::Option { flat: flat_index });
+            flat_index += 1;
+        }
+    }
+    if !picker.query.trim().is_empty() && groups.is_empty() && choice.hint.is_empty() {
+        display.push(DisplayRow::Empty(
+            "No saved model matches. Use the custom model below.".to_owned(),
+        ));
+    }
+
+    let query = picker.query.trim().to_owned();
+    let fallback = default_agent_for_role(settings.preset, key, settings);
+    let preview = (!query.is_empty()).then(|| {
+        build_custom_model_override(
+            &query,
+            picker.selected_agent.unwrap_or(""),
+            fallback,
+            &choice.effort,
+        )
+    });
+
+    let mut chosen: Option<Option<RoleOverride>> = None;
+    let (down, up, enter, escape) = ui.input_mut(|input| {
+        (
+            input.consume_key(Modifiers::NONE, Key::ArrowDown),
+            input.consume_key(Modifiers::NONE, Key::ArrowUp),
+            input.consume_key(Modifiers::NONE, Key::Enter),
+            input.consume_key(Modifiers::NONE, Key::Escape),
+        )
+    });
+    if escape {
+        picker.close();
+        Popup::close_id(ui.ctx(), popup_id);
+        return Some(PickerOutcome::Close);
+    }
+    if (down || up) && !flat.is_empty() {
+        let next = move_highlight(picker.highlight, flat.len(), if down { 1 } else { -1 });
+        if next != picker.highlight {
+            picker.scroll_highlight = true;
+        }
+        picker.highlight = next;
+    }
+    if enter {
+        if let Some(option) = picker.highlight.and_then(|index| flat.get(index)) {
+            chosen = Some(choose_model(key, &option.value, settings, catalog));
+        } else if let Some(CustomModelResult::Ok(override_value)) = &preview {
+            chosen = Some(Some(override_value.clone()));
+        } else if preview.is_none()
+            && let Some(option) = flat.first()
+        {
+            chosen = Some(choose_model(key, &option.value, settings, catalog));
+        }
+    }
+    if let Some(value) = chosen {
+        picker.close();
+        Popup::close_id(ui.ctx(), popup_id);
+        return Some(PickerOutcome::Chosen(value));
+    }
+
+    let mut clicked_flat: Option<usize> = None;
+    let scroll_highlight = std::mem::take(&mut picker.scroll_highlight);
+    ScrollArea::vertical()
+        .id_salt(("model-picker-list", key.setting_name()))
+        .max_height(POPUP_LIST_HEIGHT.min(ui.ctx().content_rect().height() * 0.45))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in &display {
+                match row {
+                    DisplayRow::Group(text) => {
+                        let (_, place) = ui.allocate_space(vec2(width, GROUP_ROW));
+                        speak(ui, place, text);
+                        let word = layout(ui.painter(), text, SMALL, look.fg3, width - 16.0, 1);
+                        paint_text(
+                            ui.painter(),
+                            pos2(place.left() + 8.0, place.bottom() - word.size().y - 2.0).round(),
+                            word,
+                        );
+                    }
+                    DisplayRow::Hint(text) | DisplayRow::Empty(text) => {
+                        let word = layout(ui.painter(), text, SMALL, look.fg3, width - 16.0, 2);
+                        let (_, place) = ui.allocate_space(vec2(width, word.size().y + 8.0));
+                        speak(ui, place, text);
+                        paint_text(
+                            ui.painter(),
+                            pos2(place.left() + 8.0, place.top() + 4.0).round(),
+                            word,
+                        );
+                    }
+                    DisplayRow::Option { flat: index } => {
+                        let Some(option) = flat.get(*index) else {
+                            continue;
+                        };
+                        if show_option_row(
+                            ui,
+                            look,
+                            key,
+                            width,
+                            *index,
+                            option,
+                            picker.highlight == Some(*index),
+                            scroll_highlight,
+                        ) {
+                            clicked_flat = Some(*index);
+                        }
+                    }
+                }
+            }
+        });
+    if let Some(index) = clicked_flat
+        && let Some(option) = flat.get(index)
+    {
+        let value = choose_model(key, &option.value, settings, catalog);
+        picker.close();
+        Popup::close_id(ui.ctx(), popup_id);
+        return Some(PickerOutcome::Chosen(value));
+    }
+
+    if let Some(preview) = &preview {
+        let agent = match preview {
+            CustomModelResult::Ok(override_value) => override_value.agent.clone(),
+            CustomModelResult::Err(_) => picker
+                .selected_agent
+                .unwrap_or_else(|| infer_agent_for_model(&query, fallback))
+                .to_owned(),
+        };
+        let mut picked_agent: Option<&'static str> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (id, chip_label) in CUSTOM_AGENTS {
+                let is_on = agent == id;
+                let word = layout(
+                    ui.painter(),
+                    chip_label,
+                    SMALL,
+                    if is_on { look.fg } else { look.fg2 },
+                    f32::INFINITY,
+                    1,
+                );
+                let size = vec2(2.0 * 6.0 + CHIP_ICON + 4.0 + word.size().x, CHIP_HEIGHT);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                response
+                    .widget_info(|| WidgetInfo::selected(Role::Button, true, is_on, chip_label));
+                let ground = if is_on || response.hovered() {
+                    look.inset
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let border = if is_on { look.accent_line } else { look.line };
+                ui.painter().rect(
+                    rect,
+                    5,
+                    ground,
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+                let provider = Provider::from_id(id).unwrap_or(Provider::Generic);
+                let icon_rect = Rect::from_center_size(
+                    pos2(rect.left() + 6.0 + CHIP_ICON / 2.0, rect.center().y),
+                    Vec2::splat(CHIP_ICON),
+                );
+                paint_provider_icon(ui.painter(), icon_rect, provider, look.raised, look.fg);
+                paint_text(
+                    ui.painter(),
+                    pos2(
+                        rect.left() + 6.0 + CHIP_ICON + 4.0,
+                        (rect.center().y - word.size().y / 2.0).round(),
+                    ),
+                    word,
+                );
+                if response.clicked() {
+                    picked_agent = Some(id);
+                }
+            }
+        });
+        if let Some(id) = picked_agent {
+            picker.selected_agent = Some(id);
+            picker.highlight = None;
+            ui.memory_mut(|memory| memory.request_focus(search_id));
+        }
+
+        let apply_text = format!("Use custom model: {query}");
+        let is_ok = preview.is_ok();
+        let apply_provider = provider_for_model(Some(&agent), Some(&query), None, None, false);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, LIST_HEIGHT), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, is_ok, &apply_text));
+        let ground = if is_ok {
+            if response.hovered() {
+                look.accent_hover
+            } else {
+                look.accent
+            }
+        } else {
+            look.inset
+        };
+        ui.painter().rect_filled(rect, 6, ground);
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + 10.0 + OPTION_ICON / 2.0, rect.center().y),
+            Vec2::splat(OPTION_ICON),
+        );
+        paint_provider_icon(ui.painter(), icon_rect, apply_provider, ground, look.fg);
+        let color = if is_ok { look.on_accent } else { look.fg3 };
+        let word = layout(
+            ui.painter(),
+            &apply_text,
+            STRONG,
+            color,
+            (width - 10.0 - OPTION_ICON - 8.0 - 10.0).max(1.0),
+            1,
+        );
+        paint_text(
+            ui.painter(),
+            pos2(
+                rect.left() + 10.0 + OPTION_ICON + 8.0,
+                (rect.center().y - word.size().y / 2.0).round(),
+            ),
+            word,
+        );
+        if is_ok
+            && response.clicked()
+            && let CustomModelResult::Ok(override_value) = preview
+        {
+            picker.close();
+            Popup::close_id(ui.ctx(), popup_id);
+            return Some(PickerOutcome::Chosen(Some(override_value.clone())));
+        }
+        if let CustomModelResult::Err(error) = preview {
+            let word = layout(ui.painter(), error, SMALL, look.failed, width, 2);
+            let (_, place) = ui.allocate_space(vec2(width, word.size().y));
+            speak(ui, place, error);
+            paint_text(ui.painter(), place.min.round(), word);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_option_row(
+    ui: &mut Ui,
+    look: &Look,
+    key: RoleKey,
+    width: f32,
+    index: usize,
+    option: &FlatOption,
+    is_highlighted: bool,
+    scroll_highlight: bool,
+) -> bool {
+    let (_, place) = ui.allocate_space(vec2(width, OPTION_ROW));
+    let id = ui.make_persistent_id(("model-option", key.setting_name(), index));
+    let response = ui
+        .interact(place, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let spoken = option.text.clone();
+    response.widget_info(|| {
+        WidgetInfo::selected(Role::ListBoxOption, true, option.is_selected, &spoken)
+    });
+    if is_highlighted && scroll_highlight {
+        ui.scroll_to_rect_animation(place, None, eframe::egui::style::ScrollAnimation::none());
+    }
+    let plain = if option.is_selected || is_highlighted {
+        look.inset
+    } else {
+        Color32::TRANSPARENT
+    };
+    let ground = motion::hover(&response, plain, look.inset);
+    ui.painter().rect_filled(place, 4, ground);
+    let icon_rect = Rect::from_center_size(
+        pos2(place.left() + 8.0 + OPTION_ICON / 2.0, place.center().y),
+        Vec2::splat(OPTION_ICON),
+    );
+    paint_provider_icon(
+        ui.painter(),
+        icon_rect,
+        option.provider,
+        look.raised,
+        look.fg,
+    );
+    let text_left = place.left() + 8.0 + OPTION_ICON + 7.0;
+    let mut text_right = place.right() - 8.0;
+    let color = if option.is_selected || is_highlighted || response.hovered() {
+        look.fg
+    } else {
+        look.fg2
+    };
+    if option.is_custom {
+        let badge = layout(
+            ui.painter(),
+            "Custom",
+            SMALL,
+            look.accent_line,
+            f32::INFINITY,
+            1,
+        );
+        let badge_width = badge.size().x + 2.0 * BADGE_PAD;
+        let badge_rect = Rect::from_min_size(
+            pos2(
+                text_right - badge_width,
+                place.center().y - BADGE_HEIGHT / 2.0,
+            )
+            .round(),
+            vec2(badge_width, BADGE_HEIGHT),
+        );
+        ui.painter().rect_filled(badge_rect, 4, look.inset);
+        paint_text(
+            ui.painter(),
+            (badge_rect.min + vec2(BADGE_PAD, (BADGE_HEIGHT - badge.size().y) / 2.0)).round(),
+            badge,
+        );
+        text_right = badge_rect.left() - 6.0;
+    }
+    let kind = if option.is_selected { STRONG } else { MENU };
+    let word = layout(
+        ui.painter(),
+        &option.text,
+        kind,
+        color,
+        (text_right - text_left).max(1.0),
+        1,
+    );
+    paint_text(
+        ui.painter(),
+        pos2(text_left, (place.center().y - word.size().y / 2.0).round()),
+        word,
+    );
+    response.clicked()
 }

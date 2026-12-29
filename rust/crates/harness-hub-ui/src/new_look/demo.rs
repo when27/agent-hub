@@ -54,9 +54,8 @@ impl Hub {
                 ClientCommand::ClearHelpers(only) => {
                     drop(only.into_iter().filter(is_over).collect())
                 }
-                ClientCommand::Request(request) => ClientEvent::Response {
-                    request,
-                    result: match request {
+                ClientCommand::Request(request) => {
+                    let result = match &request {
                         Request::Models(_) => Ok(models_and_runs(now_ms)["models"].take()),
                         Request::Pipeline => Ok(models_and_runs(now_ms)["pipeline"].take()),
                         Request::Changelog => {
@@ -68,12 +67,21 @@ impl Hub {
                         }
                         Request::Skills => Ok(library(now_ms)["skills"].take()),
                         Request::Tools => Ok(library(now_ms)["tools"].take()),
+                        Request::Rea { .. } => Ok(demo_rea_status(now_ms)),
+                        Request::ReaAction { .. } => Ok(json!({
+                            "ok": true,
+                            "message": "This is a demo, so REA was not changed.",
+                        })),
+                        Request::ReaIdentify { file_path } => {
+                            Ok(demo_rea_identify(now_ms, Some(file_path)))
+                        }
                         Request::CheckUpdate => Ok(new_version(now_ms)),
                         _ => {
-                            refusal(request).map_or_else(|| Ok(json!({})), |text| Err(text.into()))
+                            refusal(&request).map_or_else(|| Ok(json!({})), |text| Err(text.into()))
                         }
-                    },
-                },
+                    };
+                    ClientEvent::Response { request, result }
+                }
                 ClientCommand::Skill { id, call } => ClientEvent::Skill {
                     id,
                     result: match call {
@@ -83,7 +91,9 @@ impl Hub {
                         }
                     },
                 },
-                ClientCommand::ReportBounds(_) | ClientCommand::Shutdown { .. } => continue,
+                ClientCommand::ReportBounds(_)
+                | ClientCommand::Shutdown { .. }
+                | ClientCommand::Reconnect => continue,
             });
         }
         answers
@@ -144,7 +154,7 @@ fn new_version(now_ms: f64) -> Value {
 }
 
 /// What the trial says about something that only a real hub can do.
-fn refusal(request: Request) -> Option<&'static str> {
+fn refusal(request: &Request) -> Option<&'static str> {
     match request {
         Request::Manager => Some("The trial doesn't open the manager"),
         Request::Update | Request::ClientUpdate(_) => Some("The trial doesn't install updates"),
@@ -154,9 +164,127 @@ fn refusal(request: Request) -> Option<&'static str> {
         | Request::Plugins(_)
         | Request::Skills
         | Request::Tools
+        | Request::Rea { .. }
+        | Request::ReaAction { .. }
+        | Request::ReaIdentify { .. }
         | Request::CheckUpdate
         | Request::Changelog => None,
     }
+}
+
+fn demo_rea_credit() -> Value {
+    json!({
+        "name": "Reverse Engineer Anything (REA)",
+        "author": "morluto and contributors",
+        "copyright": "Copyright (c) 2026 morluto",
+        "license": "MIT",
+        "repoUrl": "https://github.com/morluto/rea",
+        "licenseUrl": "https://github.com/morluto/rea/blob/main/LICENSE",
+        "npmPackage": "rea-agents",
+        "npmUrl": "https://www.npmjs.com/package/rea-agents",
+    })
+}
+
+/// The made-up REA status of the trial, the same as in `dev/demo-page.js`.
+fn demo_rea_status(now_ms: f64) -> Value {
+    json!({
+        "credit": demo_rea_credit(),
+        "enabled": true,
+        "managedBy": "hub",
+        "activeVersion": "7.2.0",
+        "previousVersion": "7.1.0",
+        "pinnedVersion": null,
+        "autoUpdate": true,
+        "node": {
+            "ok": true,
+            "version": "24.22.1",
+            "required": "24.22.1",
+            "message": "Node.js 24.22.1 is compatible with REA.",
+        },
+        "installedVersions": ["7.1.0", "7.2.0"],
+        "registrations": [
+            {
+                "client": "dsh",
+                "profile": "default",
+                "file": "C:/Users/demo/.dsh/cordis.patch.yml",
+                "created": false,
+                "skipped": false,
+            },
+            {
+                "client": "claude_code",
+                "profile": "user",
+                "file": "C:/Users/demo/.claude.json",
+                "created": false,
+                "skipped": true,
+            },
+        ],
+        "providers": [
+            { "id": "ghidra", "available": true },
+            { "id": "radare2", "available": false },
+        ],
+        "capabilities": {
+            "tools": ["identify_file", "decompile_function"],
+            "providers": ["ghidra", "radare2"],
+            "availableProviders": ["ghidra"],
+            "doctorOk": true,
+            "sampleOk": true,
+            "runtime": "24.22.1",
+            "permissions": [],
+        },
+        "lastCheckAt": now_ms - 3_600_000.0,
+        "pendingActivation": null,
+        "pendingReview": null,
+        "rejectedVersions": [],
+        "lastError": null,
+        "licensePresent": true,
+        "recentIdentify": [
+            {
+                "at": now_ms - 420_000.0,
+                "ok": true,
+                "fileName": "example-game.exe",
+                "inputHash": "8f2c1d7b5e4a6c9d0f1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
+                "reaVersion": "7.2.0",
+                "fileType": "PE32+ executable (GUI) x86-64",
+                "cached": true,
+                "observationCount": 2,
+                "evidenceCount": 2,
+                "warningCount": 1,
+            },
+            {
+                "at": now_ms - 900_000.0,
+                "ok": false,
+                "fileName": "missing.bin",
+                "error": "The file does not exist or cannot be read.",
+            },
+        ],
+    })
+}
+
+fn demo_rea_identify(now_ms: f64, file_path: Option<&str>) -> Value {
+    let path = file_path
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or("C:/work/samples/example-game.exe");
+    json!({
+        "ok": true,
+        "cached": path == "C:/work/samples/example-game.exe",
+        "inputHash": "8f2c1d7b5e4a6c9d0f1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
+        "filePath": path,
+        "reaVersion": "7.2.0",
+        "providerVersions": { "rea": "7.2.0", "ghidra": "11.2.1" },
+        "fileType": "PE32+ executable (GUI) x86-64",
+        "observations": [
+            "Windows PE image with a single .text section and a .rsrc resource table.",
+            "Imports user32.dll and d3d11.dll, which suggests a native game client.",
+        ],
+        "evidence": [
+            { "source": "bytes 0-63", "note": "DOS MZ header followed by a PE signature at 0x80." },
+            { "source": "imports table", "note": "d3d11.dll!D3D11CreateDevice" },
+        ],
+        "warnings": ["Symbols are stripped, so function names are synthetic."],
+        "unresolvedQuestions": ["Which engine built the executable?"],
+        "credit": demo_rea_credit(),
+        "at": now_ms,
+    })
 }
 
 fn read(messages: Vec<Value>, now_ms: f64) -> Vec<StreamMessage> {

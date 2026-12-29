@@ -4,6 +4,7 @@ import { CanvasController } from "../canvas.js";
 import { formatElapsed, isPanelMember, roleLabel } from "../model.js";
 import { crewLabel, crewShown, hasJustJoined, isTeamDone, ROLE_ICONS, zoomStep } from "./frame-model.js";
 import { DONE_MS, JOIN_LINE_MS, JOIN_MS, move, popIn, turnMs } from "./motion.js";
+import { nodeProviderInfo, syncProviderIcon } from "./provider-icons.js";
 import { fillCrewBadge, make, makeBadge, makeIcon } from "./sidebar.js";
 
 const CREW_MOST = 8;
@@ -209,6 +210,9 @@ export class TeamCanvas extends CanvasController {
     roleRow.append(roleName, pin, state);
 
     const meta = make("div", "card-meta");
+    const metaIcon = make("span", "card-meta-icon");
+    const metaText = make("span", "card-meta-text");
+    meta.append(metaIcon, metaText);
 
     const body = make("div", "card-body");
     const title = make("div", "card-title");
@@ -273,6 +277,8 @@ export class TeamCanvas extends CanvasController {
       state,
       stateWord,
       meta,
+      metaIcon,
+      metaText,
       title,
       folder,
       folderText,
@@ -359,7 +365,8 @@ export class TeamCanvas extends CanvasController {
 
     setText(entry.roleName, roleLabel(role));
     const facts = [node.model, node.effort, node.access, isPanelMember(node) ? "panel" : ""].filter(Boolean).join(" · ");
-    setText(entry.meta, facts);
+    syncProviderIcon(entry.metaIcon, nodeProviderInfo(node), 14);
+    setText(entry.metaText, facts);
     setTitle(entry.meta, facts);
 
     setText(entry.title, node.title ?? "");

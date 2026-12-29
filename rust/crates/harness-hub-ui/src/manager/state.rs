@@ -49,6 +49,34 @@ pub(crate) struct Progress {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ReaProvider {
+    pub(crate) id: String,
+    pub(crate) available: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ReaPendingReview {
+    pub(crate) version: String,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ReaStatus {
+    pub(crate) enabled: bool,
+    pub(crate) managed_by: String,
+    pub(crate) active_version: Option<String>,
+    pub(crate) previous_version: Option<String>,
+    pub(crate) pinned_version: Option<String>,
+    pub(crate) auto_update: bool,
+    pub(crate) node_ok: bool,
+    pub(crate) node_message: String,
+    pub(crate) pending_activation: Option<String>,
+    pub(crate) pending_review: Option<ReaPendingReview>,
+    pub(crate) providers: Vec<ReaProvider>,
+    pub(crate) last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Status {
     pub(crate) notifications: bool,
     pub(crate) auto_launch: bool,
@@ -61,6 +89,7 @@ pub(crate) struct Status {
     pub(crate) projects_dir: String,
     pub(crate) runtime: Option<RuntimeStatus>,
     pub(crate) clients: Vec<ClientInfo>,
+    pub(crate) rea: Option<ReaStatus>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -105,6 +134,8 @@ pub(crate) enum ConfirmKind {
     Uninstall,
     Setup,
     SetupAgents,
+    ReaRollback,
+    ReaRemove,
 }
 
 impl ConfirmKind {
@@ -117,6 +148,11 @@ impl ConfirmKind {
             Self::Uninstall => ("Uninstall integrations", "Uninstall"),
             Self::Setup => ("Set up Agent Hub", "Set up Agent Hub"),
             Self::SetupAgents => ("Install selected agents", "Install selected agents"),
+            Self::ReaRollback => ("Roll back REA to the previous version", "Roll back REA"),
+            Self::ReaRemove => (
+                "Remove REA and its manager-created registrations",
+                "Remove REA",
+            ),
         }
     }
 
@@ -142,6 +178,11 @@ pub(crate) enum ButtonId {
     Notifications(bool),
     AutoLaunch(bool),
     AutoUpdate(bool),
+    ReaInstall,
+    ReaCheck,
+    ReaRollback,
+    ReaRemove,
+    ReaAutoUpdate(bool),
     Variant,
     Terminal,
     AppToggle,
@@ -164,13 +205,47 @@ enum ActionKind {
     Cleanup(bool, Option<String>),
     Rollback,
     Uninstall,
-    Notifications { on: bool, before: bool },
-    AutoLaunch { on: bool, before: bool },
-    AutoUpdate { on: bool, before: bool },
+    Notifications {
+        on: bool,
+        before: bool,
+    },
+    AutoLaunch {
+        on: bool,
+        before: bool,
+    },
+    AutoUpdate {
+        on: bool,
+        before: bool,
+    },
+    Rea {
+        kind: ReaActionKind,
+        before_auto: Option<bool>,
+    },
     Variant(String),
     Terminal,
     App(bool),
     Setup(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReaActionKind {
+    Install,
+    Check,
+    Rollback,
+    Remove,
+    Settings,
+}
+
+impl ReaActionKind {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Check => "check",
+            Self::Rollback => "rollback",
+            Self::Remove => "remove",
+            Self::Settings => "settings",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,6 +284,10 @@ pub(crate) struct ManagerState {
     pub(crate) terminal_input: String,
     pub(crate) terminal_touched: bool,
     pub(crate) terminal_note: Option<String>,
+    pub(crate) rea_version: String,
+    pub(crate) rea_version_touched: bool,
+    pub(crate) rea_pin: bool,
+    pub(crate) rea_auto_update: bool,
     pub(crate) show_setup: bool,
     setup_selected: Option<Vec<String>>,
     awaiting_setup_status: bool,
@@ -226,6 +305,8 @@ impl ManagerState {
     pub(crate) fn new() -> Self {
         Self {
             variant_choice: "auto".to_string(),
+            rea_version: "7.2.0".to_string(),
+            rea_auto_update: true,
             next_id: 1,
             ..Self::default()
         }
@@ -482,6 +563,41 @@ impl ManagerState {
                 }
                 self.start_action(ActionKind::AutoUpdate { on, before }, now_ms)
             }
+            ButtonId::ReaInstall => self.start_action(
+                ActionKind::Rea {
+                    kind: ReaActionKind::Install,
+                    before_auto: None,
+                },
+                now_ms,
+            ),
+            ButtonId::ReaCheck => self.start_action(
+                ActionKind::Rea {
+                    kind: ReaActionKind::Check,
+                    before_auto: None,
+                },
+                now_ms,
+            ),
+            ButtonId::ReaRollback => self.open_confirm(ConfirmKind::ReaRollback),
+            ButtonId::ReaRemove => self.open_confirm(ConfirmKind::ReaRemove),
+            ButtonId::ReaAutoUpdate(on) => {
+                let before = self
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.rea.as_ref())
+                    .map(|rea| rea.auto_update)
+                    .unwrap_or(true);
+                self.rea_auto_update = on;
+                if let Some(rea) = self.status.as_mut().and_then(|status| status.rea.as_mut()) {
+                    rea.auto_update = on;
+                }
+                self.start_action(
+                    ActionKind::Rea {
+                        kind: ReaActionKind::Settings,
+                        before_auto: Some(before),
+                    },
+                    now_ms,
+                )
+            }
             ButtonId::Variant => {
                 let setting = normalize_mode(&self.variant_choice).to_string();
                 self.start_action(ActionKind::Variant(setting), now_ms)
@@ -574,6 +690,14 @@ impl ManagerState {
             ConfirmKind::Rollback => ActionKind::Rollback,
             ConfirmKind::Uninstall => ActionKind::Uninstall,
             ConfirmKind::Setup | ConfirmKind::SetupAgents => ActionKind::Setup(self.selected_ids()),
+            ConfirmKind::ReaRollback => ActionKind::Rea {
+                kind: ReaActionKind::Rollback,
+                before_auto: None,
+            },
+            ConfirmKind::ReaRemove => ActionKind::Rea {
+                kind: ReaActionKind::Remove,
+                before_auto: None,
+            },
         };
         self.start_action(action, now_ms)
     }
@@ -646,6 +770,18 @@ impl ManagerState {
             ActionKind::AutoUpdate { on, .. } => {
                 json!({"action":"autoupdate","setting":on_off(*on)})
             }
+            ActionKind::Rea { kind, .. } => {
+                let mut payload = json!({"action":"rea","reaAction":kind.word()});
+                if matches!(kind, ReaActionKind::Install | ReaActionKind::Settings) {
+                    let version = self.rea_version.trim();
+                    if !version.is_empty() {
+                        payload["version"] = json!(version);
+                    }
+                    payload["pin"] = json!(self.rea_pin);
+                    payload["autoUpdate"] = json!(self.rea_auto_update);
+                }
+                payload
+            }
             ActionKind::Variant(setting) => json!({"action":"variant","setting":setting}),
             ActionKind::Terminal if self.terminal_input.trim().is_empty() => {
                 json!({"action":"terminal"})
@@ -696,6 +832,17 @@ impl ManagerState {
         self.variant_choice = normalize_mode(&requested).to_string();
         if !self.terminal_touched {
             self.terminal_input = status.projects_dir.clone();
+        }
+        if let Some(rea) = status.rea.as_ref() {
+            if !self.rea_version_touched {
+                self.rea_version = rea
+                    .active_version
+                    .clone()
+                    .or_else(|| rea.pinned_version.clone())
+                    .unwrap_or_else(|| "7.2.0".to_owned());
+            }
+            self.rea_pin = rea.pinned_version.is_some();
+            self.rea_auto_update = rea.auto_update;
         }
         self.status = Some(status);
         if let Some(status) = &self.status {
@@ -798,6 +945,15 @@ impl ManagerState {
                         }
                         ActionKind::AutoLaunch { before, .. } => status.auto_launch = *before,
                         ActionKind::AutoUpdate { before, .. } => status.auto_update = *before,
+                        ActionKind::Rea {
+                            before_auto: Some(before),
+                            ..
+                        } => {
+                            self.rea_auto_update = *before;
+                            if let Some(rea) = status.rea.as_mut() {
+                                rea.auto_update = *before;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -871,6 +1027,13 @@ fn action_step(action: &ActionKind, platform: &str) -> &'static str {
         ActionKind::Notifications { .. } => "Saving notification preference",
         ActionKind::AutoLaunch { .. } => "Saving automatic opening",
         ActionKind::AutoUpdate { .. } => "Saving automatic updates",
+        ActionKind::Rea { kind, .. } => match kind {
+            ReaActionKind::Install => "Installing Reverse Engineer Anything (REA)",
+            ReaActionKind::Check => "Checking for Reverse Engineer Anything (REA) updates",
+            ReaActionKind::Rollback => "Rolling back Reverse Engineer Anything (REA)",
+            ReaActionKind::Remove => "Removing Reverse Engineer Anything (REA)",
+            ReaActionKind::Settings => "Saving Reverse Engineer Anything (REA) settings",
+        },
         ActionKind::Variant(_) => "Saving runtime variant",
         ActionKind::Terminal => "Opening terminal",
         ActionKind::App(_) => match platform {
@@ -893,6 +1056,13 @@ fn action_title(action: &ActionKind) -> &'static str {
         ActionKind::Cleanup(false, _) => "Cleanup preview",
         ActionKind::Rollback => "Rollback complete",
         ActionKind::Uninstall => "Integrations removed",
+        ActionKind::Rea { kind, .. } => match kind {
+            ReaActionKind::Install => "REA installed",
+            ReaActionKind::Check => "REA update check",
+            ReaActionKind::Rollback => "REA rollback complete",
+            ReaActionKind::Remove => "REA removed",
+            ReaActionKind::Settings => "REA settings saved",
+        },
         _ => "Operation complete",
     }
 }
@@ -997,7 +1167,91 @@ impl Status {
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(parse_client).collect())
                 .unwrap_or_default(),
+            rea: o
+                .and_then(|o| o.get("rea"))
+                .and_then(Value::as_object)
+                .map(parse_rea),
         }
+    }
+}
+
+fn parse_rea(o: &Map<String, Value>) -> ReaStatus {
+    let optional_string = |key: &str| {
+        o.get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let managed_by = match o.get("managedBy").and_then(Value::as_str) {
+        Some("hub") => "hub",
+        Some("user") => "user",
+        _ => "none",
+    }
+    .to_owned();
+    let (node_ok, node_message) = match o.get("node").and_then(Value::as_object) {
+        Some(node) => (
+            node.get("ok") != Some(&Value::Bool(false)),
+            node.get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        ),
+        None => (true, String::new()),
+    };
+    let pending_review = o
+        .get("pendingReview")
+        .and_then(Value::as_object)
+        .map(|review| ReaPendingReview {
+            version: review
+                .get("version")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            reason: review
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        });
+    let mut providers: Vec<ReaProvider> = o
+        .get("providers")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    let object = item.as_object()?;
+                    let id = object
+                        .get("id")
+                        .or_else(|| object.get("name"))
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())?;
+                    Some(ReaProvider {
+                        id: id.to_owned(),
+                        available: object.get("available") != Some(&Value::Bool(false)),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    providers.sort_by(|left, right| {
+        left.id
+            .to_lowercase()
+            .cmp(&right.id.to_lowercase())
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    ReaStatus {
+        enabled: o.get("enabled") == Some(&Value::Bool(true)),
+        managed_by,
+        active_version: optional_string("activeVersion"),
+        previous_version: optional_string("previousVersion"),
+        pinned_version: optional_string("pinnedVersion"),
+        auto_update: o.get("autoUpdate") != Some(&Value::Bool(false)),
+        node_ok,
+        node_message,
+        pending_activation: optional_string("pendingActivation"),
+        pending_review,
+        providers,
+        last_error: optional_string("lastError"),
     }
 }
 

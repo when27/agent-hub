@@ -2,6 +2,7 @@
 //! compared with them through `rust/fixtures/panel.json`.
 
 use super::super::badge::{joined, model_line, start_case, state_word};
+use super::super::provider_icons::{Provider, node_provider as node_provider_of};
 use crate::shell::logic::has_hidden_last_text;
 use crate::state::{
     Call, HubState, Node, NodeKind, NodeRole, NodeStatus, Tree, format_elapsed,
@@ -290,6 +291,15 @@ fn program_content(process: &ProcessRecord, trees: &[Tree]) -> Content {
         error: String::new(),
         neighbours: Neighbours::default(),
     }
+}
+
+/// The brand icon of the model or agent of a card, when any is known.
+pub fn node_provider(trees: &[Tree], node_id: &str) -> Option<Provider> {
+    let node = trees
+        .iter()
+        .flat_map(|tree| &tree.nodes)
+        .find(|node| node.id == node_id)?;
+    node_provider_of(node)
 }
 
 /// What the panel says about `node_id`, or nothing when it is gone. `trees` are all chats with all their cards.

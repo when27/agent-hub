@@ -98,6 +98,8 @@ Automatic checks cover all of this, but no person has used it yet.
 - The text of a PDF page comes in the order in which the file draws it, and the hub guesses the spaces between words. Scanned
   pages without a text layer have none, encrypted files aren't opened, and some fonts don't say which letters their
   pictures stand for. The answer tells you when text is missing.
+- The optional [REA integration](rea.md) needs Node.js 24.22.1 or newer when you run on Node 24. External analysis
+  providers such as Ghidra are installed separately, and read-only Codex helpers don't load user MCP servers.
 - 7-Zip archives with encryption, PPMd or BCJ2 can be listed but not unpacked, and not even listed when their list of files is
   encrypted too. 7-Zip uses BCJ2 for programs, so an
   `.exe` in an archive is often among them. Of RAR archives, only files stored without compression can be read. Unreal, Unity and other game formats show headers, tables and names, not the objects in

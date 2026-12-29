@@ -238,6 +238,9 @@
 .top-bar > .note { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--fg2); font: var(--type-small); text-overflow: ellipsis; }
 .note.is-warning { color: var(--warn); }
 
+@keyframes spin { to { transform: rotate(360deg); } }
+#refresh-btn.is-spinning .icon { animation: spin 700ms linear infinite; }
+
 #preset-list { width: 96px; }
 #show-list { width: 124px; }
 #preset-list,
@@ -358,11 +361,15 @@ kbd { min-width: 22px; padding: 2px 6px; border: 1px solid var(--line); border-r
 @container main (max-width: 419.98px) {
   .filter-bar > .field { width: max(33%, 90px); }
 }
-@container main (max-width: 399.98px) {
+@container main (max-width: 439.98px) {
   .is-actions { display: none; }
+}
+@container main (max-width: 399.98px) {
   .card-count { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @container main (max-width: 299.98px) {
+  .top-bar { gap: 6px; padding: 0 8px; }
+  #preset-list { width: 82px; }
   #show-list { width: 96px; }
   .match-count { display: none; }
 }

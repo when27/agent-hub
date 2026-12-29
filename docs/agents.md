@@ -581,6 +581,7 @@ asked hang below it, and a helper's own searches hang below that helper.
 | See every plugin you have, of Agent Hub and of your agent apps | **Plugins** in the sidebar. See [Plugins, skills and tools](#plugins-skills-and-tools). |
 | Read, change or add skills, and see which ones are used | **Skills** in the sidebar |
 | Look up what the hub's tools do, and see which ones are used | **Tools** in the sidebar |
+| Manage Reverse Engineer Anything (REA) and run read-only file identification | **REA** in the sidebar. See [Reverse Engineer Anything](rea.md). |
 
 Zooming by hand stops at 25%, but **Fit** may go further out when you have very many chats.
 

@@ -413,9 +413,9 @@ async function runFresh(options) {
     assert.equal(marker.version, manifest.version);
     assert.ok(fs.existsSync(join(appDir, "bin", "agent-hub.js")));
     assert.ok(fs.existsSync(join(appDir, "node_modules", "@modelcontextprotocol", "sdk")));
-    for (const path of ["src/models.js", "src/dsh-models.js", "src/dsh-route.js", "src/sub-helper.js", "dsh/alibaba.patch.yml",
-      "dsh/headless.patch.yml", "dsh/lean.patch.yml", "docs/agents.md", "docs/configuration.md", "skills/agent-hub-use/SKILL.md",
-      "skills/agent-hub-development/SKILL.md"]) {
+    for (const path of ["src/models.js", "src/dsh-models.js", "src/dsh-route.js", "src/sub-helper.js", "src/rea/index.js", "dsh/alibaba.patch.yml",
+      "dsh/headless.patch.yml", "dsh/lean.patch.yml", "docs/agents.md", "docs/configuration.md", "docs/rea.md", "skills/agent-hub-use/SKILL.md",
+      "skills/agent-hub-development/SKILL.md", "skills/rea/SKILL.md"]) {
       assert.ok(fs.existsSync(join(appDir, path)), "missing installed file " + path);
     }
     for (const mode of ["edit", "read-only"]) {

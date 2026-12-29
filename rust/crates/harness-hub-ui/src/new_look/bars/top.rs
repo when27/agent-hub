@@ -134,16 +134,31 @@ impl TopBar<'_> {
             0.0
         };
 
-        let mut right_w = preset_w;
+        let mut base_right_w = preset_w;
         if self.is_canvas {
-            right_w += gap + show_w;
+            if base_right_w > 0.0 {
+                base_right_w += gap;
+            }
+            base_right_w += show_w;
             if shows_buttons {
-                right_w += gap + buttons_w;
+                base_right_w += gap + buttons_w;
             }
             if shows_zoom {
-                right_w += gap + zoom_w;
+                base_right_w += gap + zoom_w;
             }
         }
+        let refresh_gap = if base_right_w > 0.0 { gap } else { 0.0 };
+        let note_reserve = if self.note.is_some() {
+            gap + NOTE_FULL_ROOM
+        } else {
+            0.0
+        };
+        let shows_refresh = width - 2.0 * pad >= base_right_w + HEIGHT + refresh_gap + note_reserve;
+        let right_w = if shows_refresh {
+            HEIGHT + refresh_gap + base_right_w
+        } else {
+            base_right_w
+        };
         let right_end = (bar.right() - pad).round();
         let right_start = (right_end - right_w).round();
 
@@ -248,6 +263,18 @@ impl TopBar<'_> {
         );
         right_ui.spacing_mut().item_spacing = Vec2::ZERO;
         right_ui.shrink_clip_rect(bar);
+
+        if shows_refresh {
+            if Button::icon(icon::REFRESH, "Refresh this page (R)")
+                .show(&mut right_ui, look)
+                .clicked()
+            {
+                action = Some(Action::Refresh);
+            }
+            if base_right_w > 0.0 {
+                right_ui.add_space(gap);
+            }
+        }
 
         let preset_chosen = place_of(&PRESETS, &self.preset);
         let picked = if let Some((templates, in_use)) = self.templates {

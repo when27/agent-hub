@@ -28,6 +28,7 @@ pub const USERS_OPEN: Icon = Icon::fill("\u{e68e}");
 pub const PUZZLE_OPEN: Icon = Icon::fill("\u{e596}");
 pub const SKILLS_OPEN: Icon = Icon::fill("\u{e62c}");
 pub const TOOLS_OPEN: Icon = Icon::fill("\u{eca0}");
+pub const REA_OPEN: Icon = Icon::fill("\u{ec7a}");
 pub const TERMINAL_OPEN: Icon = Icon::fill("\u{eae8}");
 pub const SCROLL_OPEN: Icon = Icon::fill("\u{eb7a}");
 pub const GEAR_OPEN: Icon = Icon::fill("\u{e272}");
@@ -38,6 +39,7 @@ pub const USERS: Icon = Icon::bold("\u{e68e}");
 pub const PUZZLE: Icon = Icon::bold("\u{e596}");
 pub const SKILLS: Icon = Icon::bold("\u{e62c}");
 pub const TOOLS: Icon = Icon::bold("\u{eca0}");
+pub const REA: Icon = Icon::bold("\u{ec7a}");
 pub const TROPHY: Icon = Icon::bold("\u{e67e}");
 pub const FILE: Icon = Icon::bold("\u{e23a}");
 pub const TRASH: Icon = Icon::bold("\u{e4a6}");
@@ -73,7 +75,7 @@ pub const FOLDER: Icon = Icon::bold("\u{e24a}");
 pub const LATEST: Icon = Icon::bold("\u{e03e}");
 
 /// Every icon with its name.
-pub const ALL: [(&str, Icon); 69] = [
+pub const ALL: [(&str, Icon); 71] = [
     ("crown", CROWN),
     ("book", BOOK),
     ("route", ROUTE),
@@ -100,6 +102,7 @@ pub const ALL: [(&str, Icon); 69] = [
     ("puzzle-open", PUZZLE_OPEN),
     ("skills-open", SKILLS_OPEN),
     ("tools-open", TOOLS_OPEN),
+    ("rea-open", REA_OPEN),
     ("terminal-open", TERMINAL_OPEN),
     ("scroll-open", SCROLL_OPEN),
     ("gear-open", GEAR_OPEN),
@@ -110,6 +113,7 @@ pub const ALL: [(&str, Icon); 69] = [
     ("puzzle", PUZZLE),
     ("skills", SKILLS),
     ("tools", TOOLS),
+    ("rea", REA),
     ("trophy", TROPHY),
     ("file", FILE),
     ("trash", TRASH),

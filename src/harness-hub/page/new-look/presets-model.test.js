@@ -2,12 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeRoleOverride, ROLE_OVERRIDE_SETTINGS } from "../model.js";
 import {
+  buildCustomModelOverride,
+  CUSTOM_AGENTS,
+  CUSTOM_EFFORTS,
   changedCount,
   chooseEffort,
   chooseModel,
+  defaultAgentForRole,
+  filterModelGroups,
+  inferAgentForModel,
   modelCatalog,
   modelChoice,
   modelsNote,
+  portablePresetJson,
+  providerForChoice,
   teamTable,
 } from "./presets-model.js";
 
@@ -280,4 +288,113 @@ test("modelsNote reports an error first, keeps quiet while loading, and names fa
     "Not everything could be asked for its models: Claude Code, OpenAI Codex, Acme Studio. The lists may be incomplete. "
       + "The cached list may be old. Second note.",
   );
+});
+
+test("inferAgentForModel picks the matching agent and falls back safely", () => {
+  assert.equal(inferAgentForModel("claude-opus-4-6"), "claude");
+  assert.equal(inferAgentForModel("deepseek-v3"), "deepseek");
+  assert.equal(inferAgentForModel("gemini-2.5-pro"), "gemini");
+  assert.equal(inferAgentForModel("gpt-5.4"), "codex");
+  assert.equal(inferAgentForModel("qwen3-max"), "qwen");
+  assert.equal(inferAgentForModel("glm-5.4"), "glm");
+  assert.equal(inferAgentForModel("antigravity"), "antigravity");
+  assert.equal(inferAgentForModel("mystery-model", "claude"), "claude");
+  assert.equal(inferAgentForModel("mystery-model", "nonsense"), "deepseek");
+  assert.equal(inferAgentForModel("", "gemini"), "gemini");
+  assert.equal(inferAgentForModel("   "), "deepseek");
+  assert.equal(CUSTOM_AGENTS.some((agent) => agent.id === "codex" && agent.label === "Codex"), true);
+  assert.deepEqual([...CUSTOM_EFFORTS], ["low", "medium", "high", "xhigh", "max"]);
+});
+
+test("buildCustomModelOverride accepts agent:model, infers an agent and keeps effort", () => {
+  assert.deepEqual(buildCustomModelOverride("claude-opus-4-6"), {
+    ok: true,
+    override: { agent: "claude", model: "claude-opus-4-6" },
+  });
+  assert.deepEqual(buildCustomModelOverride("codex:gpt-5.4", "", "deepseek", "high"), {
+    ok: true,
+    override: { agent: "codex", model: "gpt-5.4", effort: "high" },
+  });
+  assert.deepEqual(buildCustomModelOverride("gpt-5.4", "claude"), {
+    ok: true,
+    override: { agent: "claude", model: "gpt-5.4" },
+  });
+  assert.deepEqual(buildCustomModelOverride("mystery-model", "", "gemini"), {
+    ok: true,
+    override: { agent: "gemini", model: "mystery-model" },
+  });
+  assert.deepEqual(buildCustomModelOverride("  qwen3-max  "), {
+    ok: true,
+    override: { agent: "qwen", model: "qwen3-max" },
+  });
+  for (const [input, pattern] of [
+    ["", /Type a model name/],
+    ["   ", /Type a model name/],
+    ["claude opus", /cannot contain spaces/],
+    ["x".repeat(141), /too long/],
+    ["bad\u0001model", /valid model ID/],
+  ]) {
+    const result = buildCustomModelOverride(input);
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, pattern);
+  }
+});
+
+test("filterModelGroups searches text, values, models, agents, providers and group labels", () => {
+  const catalog = modelCatalog(models({
+    workers: [
+      { agent: "claude", model: "opus", label: "Opus 5.5" },
+      { agent: "deepseek", provider: "alibaba", model: "deepseek-v3", label: "DeepSeek V3" },
+      { agent: "qwen", alibaba: true, label: "Qwen Max" },
+    ],
+    auditors: [{ agent: "gemini", model: "helium", label: "Helium" }],
+    agents: [{ agent: "claude", title: "Claude Code" }],
+  }));
+  const groups = modelChoice("low", "presetWorker", {}, catalog).groups;
+  assert.deepEqual(filterModelGroups(groups, ""), groups);
+  assert.deepEqual(filterModelGroups(groups, "opus").map((group) => group.options.map((option) => option.text)), [["Opus 5.5"]]);
+  assert.deepEqual(filterModelGroups(groups, "DEEPSEEK-v3").map((group) => group.label), ["DeepSeek Harness"]);
+  assert.deepEqual(filterModelGroups(groups, "qwen").map((group) => group.options.length), [1]);
+  assert.deepEqual(filterModelGroups(groups, "claude code").map((group) => group.options.length), [1]);
+  assert.deepEqual(filterModelGroups(groups, "nothing-matches"), []);
+});
+
+test("providerForChoice uses the offered provider, saved custom model and preset default", () => {
+  const catalog = modelCatalog(models({
+    workers: [
+      { agent: "claude", model: "opus", label: "Opus 5.5" },
+      { agent: "deepseek", model: "deepseek-v3", label: "DeepSeek V3" },
+    ],
+  }));
+  const opus = catalog.workers.options.find((option) => option.model === "opus");
+  assert.equal(providerForChoice("low", "presetWorker", {}, catalog), "deepseek");
+  assert.equal(providerForChoice("low", "presetWorker", { presetWorker: { agent: "claude", model: "opus" } }, catalog), "claude");
+  assert.equal(
+    providerForChoice("low", "presetWorker", { presetWorker: { agent: "codex", model: "gpt-5.4" } }, catalog),
+    "openai",
+  );
+  assert.equal(providerForChoice("high", "presetWorker", { presetWorker: { agent: "gemini", model: "not-offered" } }, catalog), "gemini");
+  assert.equal(defaultAgentForRole("low", "presetWorker", { presetWorker: { agent: "qwen", model: "qwen3" } }), "qwen");
+  assert.equal(defaultAgentForRole("low", "presetWorker", {}), "deepseek");
+  assert.equal(catalog.workers.groups[0].options.find((option) => option.model === "opus").provider, "claude");
+  assert.ok(opus, "the offered option keeps its key and efforts for choosing");
+});
+
+test("portablePresetJson leaves out null roles and local labels", () => {
+  const text = portablePresetJson({
+    preset: "low",
+    presetWorker: { agent: "deepseek", model: "deepseek-v3", effort: "high", label: "Local label" },
+    presetReader: null,
+    presetAuditor: { agent: "claude", model: "opus" },
+  });
+  assert.equal(text.includes("Local label"), false);
+  assert.deepEqual(JSON.parse(text), {
+    version: 1,
+    preset: "low",
+    roles: {
+      presetWorker: { agent: "deepseek", model: "deepseek-v3", effort: "high" },
+      presetAuditor: { agent: "claude", model: "opus" },
+    },
+  });
+  assert.deepEqual(JSON.parse(portablePresetJson({})), { version: 1, preset: null, roles: {} });
 });

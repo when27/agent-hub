@@ -82,7 +82,8 @@
 
 ## Docs and releases
 
-- Guides: `docs/agents.md` (tools, roles, handoffs, Harness Hub), `docs/pipeline.md` (presets, runs), `docs/configuration.md` (settings, order), `docs/update-manager.md` (manager), `docs/skills.md`, `docs/development.md` (files, tests), `docs/known-gaps.md` (limits), and one page each for `automation`, `projects-and-remotes`, `history`, `plugins` and `file-parsers`.
+- Guides: `docs/agents.md` (tools, roles, handoffs, Harness Hub), `docs/pipeline.md` (presets, runs), `docs/configuration.md` (settings, order), `docs/update-manager.md` (manager), `docs/skills.md`, `docs/development.md` (files, tests), `docs/known-gaps.md` (limits), and one page each for `automation`, `projects-and-remotes`, `history`, `plugins`, `file-parsers` and `rea`.
+- `src/rea/` owns the optional Reverse Engineer Anything integration (credit morluto and contributors, MIT). It must stay free of npm package imports so `src/updater/imports.test.js` passes, never contact npm while disabled, and never remove user-managed registrations. Model provider icons live in `page/new-look/provider-icons.js` and `new_look/provider_icons.rs` (compared via `rust/fixtures/provider-icons.json`).
 - Guides, README and change log talk to a person: "you", contractions, short sentences, what happens and why it matters first, details after. No bold label on every bullet, and no words like "sanitized", "deterministic", "surfaced" or "fails closed": say what the reader sees.
 - Write user-facing changes in `CHANGELOG.md` under the version being released (or `## Unreleased`): a sentence or two on what the version is about, then New, Changed, Fixed and Upgrading. Check each claim against the code, leave internals to the guides, and never point at commit history.
 - Apps load new hub code only after a restart. Tell the user when one is needed, also for the Harness Hub window and for a changed runtime variant.

@@ -3,6 +3,7 @@
 pub(crate) mod app;
 pub(crate) mod logic;
 pub(crate) mod presets;
+pub(crate) mod rea;
 pub(crate) mod sidebar;
 pub(crate) mod style;
 mod summary;

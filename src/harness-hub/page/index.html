@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/page/new-look/library.css" />
   <link rel="stylesheet" href="/page/new-look/settings.css" />
   <link rel="stylesheet" href="/page/new-look/changelog.css" />
+  <link rel="stylesheet" href="/page/new-look/rea.css" />
   <link rel="stylesheet" href="/page/new-look/frame.css" />
 </head>
 <body>
@@ -31,6 +32,7 @@
         <button class="page-row" type="button" data-page="plugins" title="Plugins"><i class="icon icon-puzzle" aria-hidden="true"></i><i class="icon icon-puzzle-open" aria-hidden="true"></i><span>Plugins</span></button>
         <button class="page-row" type="button" data-page="skills" title="Skills"><i class="icon icon-skills" aria-hidden="true"></i><i class="icon icon-skills-open" aria-hidden="true"></i><span>Skills</span></button>
         <button class="page-row" type="button" data-page="tools" title="Tools"><i class="icon icon-tools" aria-hidden="true"></i><i class="icon icon-tools-open" aria-hidden="true"></i><span>Tools</span></button>
+        <button class="page-row" type="button" data-page="rea" title="REA — Reverse Engineer Anything"><i class="icon icon-rea" aria-hidden="true"></i><i class="icon icon-rea-open" aria-hidden="true"></i><span>REA</span></button>
         <button class="page-row" type="button" data-page="changelog" title="Changelog"><i class="icon icon-scroll" aria-hidden="true"></i><i class="icon icon-scroll-open" aria-hidden="true"></i><span>Changelog</span></button>
         <button class="page-row" type="button" data-page="settings" title="Settings"><i class="icon icon-gear" aria-hidden="true"></i><i class="icon icon-gear-open" aria-hidden="true"></i><span>Settings</span></button>
         <button id="open-manager" class="page-row" type="button" title="Set up, update and repair Agent Hub in its own window"><i class="icon icon-wrench" aria-hidden="true"></i><span>Manage Agent Hub</span></button>
@@ -62,6 +64,7 @@
         <div class="bar-space"></div>
 
         <button id="templates-btn" class="button is-plain for-presets hidden" type="button" title="Ready-made teams with their models" aria-haspopup="menu">Templates<i class="icon icon-caret-down" aria-hidden="true"></i></button>
+        <button id="refresh-btn" class="button is-icon" type="button" title="Refresh this page (R)" aria-label="Refresh this page"><i class="icon icon-refresh" aria-hidden="true"></i></button>
 
         <fieldset id="preset-switch" class="switch is-main">
           <legend>Preset</legend>
@@ -166,6 +169,7 @@
       <main id="plugins-page" class="page hidden" aria-labelledby="page-title"></main>
       <main id="skills-page" class="page is-library hidden" aria-labelledby="page-title"></main>
       <main id="tools-page" class="page is-library hidden" aria-labelledby="page-title"></main>
+      <main id="rea-page" class="page hidden" aria-labelledby="page-title"></main>
       <main id="changelog-page" class="page hidden" aria-labelledby="page-title"></main>
       <main id="settings-page" class="page hidden" aria-labelledby="page-title"></main>
     </div>
@@ -185,6 +189,7 @@
         <div><dt>Show what is running</dt><dd><kbd>2</kbd></dd></div>
         <div><dt>Show everything</dt><dd><kbd>3</kbd></dd></div>
         <div><dt>Open Presets &amp; Pipeline</dt><dd><kbd>P</kbd></dd></div>
+        <div><dt>Refresh the current page</dt><dd><kbd>R</kbd></dd></div>
         <div><dt>Fold, hide or show the sidebar</dt><dd><kbd>Ctrl</kbd><kbd>B</kbd></dd></div>
         <div><dt>Previous or next card in the details</dt><dd><kbd>[</kbd><kbd>]</kbd></dd></div>
         <div><dt>Close this, a search or the details</dt><dd><kbd>Esc</kbd></dd></div>

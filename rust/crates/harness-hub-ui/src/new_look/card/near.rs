@@ -3,6 +3,7 @@
 use super::super::badge::{
     self, CREW_BADGE, Corners, joined, picked_badge, state_mark, state_tag, state_word,
 };
+use super::super::provider_icons::{node_provider, paint_provider_icon};
 use super::super::theme::{MONO, SMALL, STRONG, TEXT, TextKind};
 use super::super::{icon, motion};
 use super::{
@@ -18,6 +19,8 @@ const BADGE_SIZE: f32 = 46.0;
 const HEAD_TEXT_X: f32 = 56.0;
 const ROLE_Y: f32 = 6.0;
 const META_Y: f32 = 23.0;
+const META_ICON: f32 = 14.0;
+const META_GAP: f32 = 4.0;
 const PIN_SIZE: f32 = 13.0;
 const SMALL_ICON: f32 = 13.0;
 const ICON_GAP: f32 = 5.0;
@@ -39,7 +42,7 @@ pub fn paint(
     let badge = sheet.rect(0.0, 0.0, BADGE_SIZE, BADGE_SIZE);
     let corners = Corners::TopLeft(super::BADGE_RADIUS * sheet.scale);
     sheet.badge(badge, corners, node.role, moves);
-    paint_head(sheet, size.x, node, flags.pinned);
+    paint_head(sheet, size.x, node, flags.pinned, ground);
 
     let width = size.x - 2.0 * PAD_X;
     let (kind, rows) = title_kind(node);
@@ -119,7 +122,7 @@ pub fn paint_shell(
     ground
 }
 
-fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool) {
+fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool, ground: Color32) {
     let (look, scale) = (sheet.look, sheet.scale);
     let right = sheet.pos(width - STATE_RIGHT, ROLE_Y);
     let state_left = state_tag(
@@ -141,8 +144,20 @@ fn paint_head(sheet: &Sheet<'_>, width: f32, node: &Node, is_pinned: bool) {
     }
     let panel = if node.is_panel_member() { "panel" } else { "" };
     let facts = joined(&[&node.model, &node.effort, &node.access, panel]);
-    let room = width - PAD_X - HEAD_TEXT_X;
-    sheet.text((HEAD_TEXT_X, META_Y), &facts, SMALL, look.fg3, room, 1);
+    let mut text_left = HEAD_TEXT_X;
+    let mut room = width - PAD_X - HEAD_TEXT_X;
+    if let Some(provider) = node_provider(node) {
+        let icon_rect = sheet.rect(
+            HEAD_TEXT_X,
+            META_Y + (SMALL.line - META_ICON) / 2.0,
+            META_ICON,
+            META_ICON,
+        );
+        paint_provider_icon(sheet.painter, icon_rect, provider, ground, look.fg);
+        text_left += META_ICON + META_GAP;
+        room -= META_ICON + META_GAP;
+    }
+    sheet.text((text_left, META_Y), &facts, SMALL, look.fg3, room, 1);
 }
 
 fn paint_small_row(

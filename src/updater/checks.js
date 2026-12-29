@@ -8,6 +8,7 @@ import { autoUpdateOn, describeAutoUpdate } from "./auto-update.js";
 import { autostartStatus } from "./autostart.js";
 import { DEFAULT_API_PORT } from "../openai-api/key.js";
 import { checkPath, isUtf8File, read, Transaction } from "./transaction.js";
+import { loadReaModule } from "./platform.js";
 
 const TWO_GB = 2 * 1024 * 1024 * 1024;
 // What DeepSeek Harness calls the two programs. It wants a key for every provider, but they accept any.
@@ -411,6 +412,64 @@ function checkAutostart(ctx) {
   return supported ? warnings.map((message) => ({ status: "warning", message })) : null;
 }
 
+async function checkRea(ctx) {
+  const rea = await loadReaModule();
+  if (rea === null) {
+    return { status: "ok", message: "REA support is not in this minimal copy." };
+  }
+  const stateDir = ctx.stateBase ?? ctx.root;
+  let status;
+  try {
+    const read = typeof ctx.getReaStatus === "function" ? ctx.getReaStatus : rea.getReaStatus;
+    status = await read({
+      stateDir,
+      refresh: ctx.reaRefresh === true,
+      nodeVersion: ctx.nodeVersion,
+      launcher: ctx.reaLauncher,
+      env: ctx.env,
+      home: ctx.home,
+    });
+  } catch {
+    return { status: "warning", message: "The REA check failed. Run agent-hub rea status for details." };
+  }
+  if (!status || !status.enabled || !status.activeVersion) {
+    return { status: "ok", message: "Not installed (optional — run agent-hub rea install)." };
+  }
+  const lines = [];
+  const node = status.node ?? { ok: true, message: "" };
+  if (node.message) lines.push({ status: node.ok ? "info" : "warning", message: `REA runtime: ${node.message}` });
+  const owner = status.managedBy === "hub" ? "managed by Agent Hub" : `managed by ${status.managedBy || "none"}`;
+  lines.push({
+    status: "info",
+    message: `REA ${status.activeVersion} is installed (${owner})${status.pinnedVersion ? `, pinned to ${status.pinnedVersion}` : ""}.`,
+  });
+  const registrations = (Array.isArray(status.registrations) ? status.registrations : []).filter((item) => !item.skipped);
+  if (registrations.length) {
+    const names = registrations.map((item) => `${item.client}${item.profile && item.profile !== "default" ? ` (${item.profile})` : ""}`);
+    lines.push({ status: "info", message: `REA registrations: ${[...new Set(names)].join(", ")}.` });
+  } else {
+    lines.push({ status: "info", message: "REA has no manager-created client registrations." });
+  }
+  const providers = Array.isArray(status.providers) ? status.providers : [];
+  const available = providers.filter((item) => item.available).map((item) => item.id);
+  const missing = providers.filter((item) => !item.available).map((item) => item.id);
+  if (providers.length) {
+    const availableText = available.length ? `${available.join(", ")} available` : "none available";
+    const missingText = missing.length ? `; ${missing.join(", ")} unavailable (optional, dependent tasks stay off)` : "";
+    lines.push({ status: "info", message: `REA providers: ${availableText}${missingText}.` });
+  } else {
+    lines.push({ status: "info", message: "REA providers: none detected yet. Native analysis tasks are unavailable." });
+  }
+  if (status.pendingActivation) {
+    lines.push({ status: "info", message: `REA ${status.pendingActivation} is staged and activates when sessions are idle.` });
+  }
+  if (status.pendingReview) {
+    lines.push({ status: "info", message: `REA ${status.pendingReview.version} needs review before installing (${status.pendingReview.reason}).` });
+  }
+  if (status.lastError) lines.push({ status: "warning", message: `Last REA error: ${status.lastError}` });
+  return lines;
+}
+
 const CHECKS = [
   {
     id: "node",
@@ -467,6 +526,11 @@ const CHECKS = [
     run: checkAutostart,
     warning: "The startup entry check failed. Run agent-hub serve autostart status.",
   },
+  {
+    id: "rea",
+    run: checkRea,
+    warning: "The REA check failed. Run agent-hub rea status for details.",
+  },
 ];
 
 /** Extra doctor checks. Never throws: a failed check becomes a warning for that check only. */
@@ -475,7 +539,13 @@ export async function healthChecks(ctx = {}) {
   for (const check of CHECKS) {
     try {
       const found = await check.run(ctx);
-      for (const { message, status } of [found ?? []].flat()) results.push({ id: check.id, message, status: status === "warning" ? "warning" : "info" });
+      for (const { message, status } of [found ?? []].flat()) {
+        results.push({
+          id: check.id,
+          message,
+          status: status === "warning" ? "warning" : status === "ok" ? "ok" : "info",
+        });
+      }
     } catch {
       results.push({ id: check.id, message: check.warning, status: "warning" });
     }

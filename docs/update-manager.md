@@ -61,6 +61,7 @@ The manager can install, update, check and clean up Agent Hub. Here is what each
 | `status [--json]` | Reports hub runtime, agent availability, active MCP servers, Harness Hub window, Manager GUI presence, in-flight helper slots and whether `serve` starts with the computer, without changing anything. See [Status commands](#status-commands). |
 | `gui` | Opens the local manager: in its own window when the [Harness Hub app](#harness-hub-app) is installed, or in a browser page otherwise. `gui --browser` always uses the browser. |
 | `gui status [--json]` | Reports only Manager GUI presence, from its heartbeat records. See [Status commands](#status-commands). |
+| `rea [status\|check\|install\|update\|rollback\|remove\|settings\|identify FILE]` | Manages the optional [Reverse Engineer Anything (REA)](rea.md) integration and runs read-only file identification. You can also manage REA from the **Manage Agent Hub** window. |
 
 Use `--dry-run` for a preview and `--json` for machine-readable reports. A source update preview reports the remote
 revision and plans against the manifests that are currently installed. It does not execute remote code.

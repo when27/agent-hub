@@ -2,6 +2,7 @@
 //! model, and how far a run is. The browser page has the same rules in
 //! `src/harness-hub/page/new-look/presets-model.js`.
 
+use super::super::provider_icons::{Provider, provider_for_model};
 use super::super::{icon, theme::Icon};
 use crate::shell::presets::{
     ModelCatalog as ShellModelCatalog, ModelGroup, ModelOption, agent_title_map, js_truthy,
@@ -13,7 +14,7 @@ use hub_protocol::{
     HubSettings, PresetId, RoleKey, RoleOverride, StageState, operation_preset,
     preset_default_role_label, resolve_pipeline_stages,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,6 +385,231 @@ pub fn changed_count(settings: &HubSettings, keys: &[RoleKey]) -> usize {
         .count()
 }
 
+/// The agent names and labels that a custom model can be typed for.
+pub const CUSTOM_AGENTS: [(&str, &str); 7] = [
+    ("deepseek", "DeepSeek"),
+    ("claude", "Claude"),
+    ("gemini", "Gemini"),
+    ("codex", "Codex"),
+    ("qwen", "Qwen"),
+    ("glm", "GLM"),
+    ("antigravity", "Antigravity"),
+];
+
+/// The effort levels that a custom model offers when the catalog does not know it.
+pub const CUSTOM_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn valid_custom_agent(agent: &str) -> Option<&'static str> {
+    CUSTOM_AGENTS
+        .iter()
+        .find(|(id, _)| *id == agent)
+        .map(|(id, _)| *id)
+}
+
+/// Infer which Agent Hub agent should run a typed model ID when the user has not picked one
+/// explicitly.
+pub fn infer_agent_for_model(model_id: &str, fallback_agent: &str) -> &'static str {
+    let clean_fallback = valid_custom_agent(fallback_agent).unwrap_or("deepseek");
+    let text = model_id.trim();
+    if text.is_empty() {
+        return clean_fallback;
+    }
+    match provider_for_model(None, Some(text), None, None, false) {
+        Provider::Claude => "claude",
+        Provider::DeepSeek => "deepseek",
+        Provider::Gemini => "gemini",
+        Provider::OpenAi => "codex",
+        Provider::Qwen => "qwen",
+        Provider::Glm => "glm",
+        Provider::Antigravity => "antigravity",
+        _ => clean_fallback,
+    }
+}
+
+/// The answer to typing a custom model: the validated override, or what is wrong with the text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CustomModelResult {
+    Ok(RoleOverride),
+    Err(String),
+}
+
+impl CustomModelResult {
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok(_))
+    }
+}
+
+/// Parse and validate a typed custom model entry. Accepts either a model ID (`claude-opus-4-6`)
+/// or `agent:model` (`codex:gpt-5.4`).
+pub fn build_custom_model_override(
+    raw_input: &str,
+    selected_agent: &str,
+    fallback_agent: &str,
+    existing_effort: &str,
+) -> CustomModelResult {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return CustomModelResult::Err("Type a model name.".to_owned());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return CustomModelResult::Err("Model names cannot contain spaces.".to_owned());
+    }
+    if trimmed.encode_utf16().count() > 140 {
+        return CustomModelResult::Err("Model name is too long.".to_owned());
+    }
+
+    let mut agent = selected_agent.trim().to_lowercase();
+    let mut model = trimmed.to_owned();
+    if let Some(colon) = trimmed.find(':')
+        && colon > 0
+    {
+        let prefix = trimmed[..colon].to_lowercase();
+        let rest = &trimmed[colon + 1..];
+        if valid_custom_agent(&prefix).is_some() && !rest.is_empty() {
+            agent = prefix;
+            model = rest.to_owned();
+        }
+    }
+    if agent.is_empty() {
+        agent = infer_agent_for_model(&model, fallback_agent).to_owned();
+    }
+    let mut candidate = Map::new();
+    candidate.insert("agent".to_owned(), Value::String(agent));
+    candidate.insert("model".to_owned(), Value::String(model));
+    if !existing_effort.trim().is_empty() {
+        candidate.insert(
+            "effort".to_owned(),
+            Value::String(existing_effort.trim().to_owned()),
+        );
+    }
+    match RoleOverride::from_value(&Value::Object(candidate)) {
+        Ok(Some(override_value)) => CustomModelResult::Ok(override_value),
+        _ => CustomModelResult::Err(
+            "Enter a valid model ID (no spaces or control characters, up to 120 chars).".to_owned(),
+        ),
+    }
+}
+
+/// Case-insensitive search over model groups by option text, model ID, agent or group title.
+pub fn filter_model_groups(groups: &[ChoiceGroup], query: &str) -> Vec<ChoiceGroup> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return groups.to_vec();
+    }
+    let mut out = Vec::new();
+    for group in groups {
+        let group_hit = group.label.to_lowercase().contains(&needle);
+        let options: Vec<ChoiceOption> = if group_hit {
+            group.options.clone()
+        } else {
+            group
+                .options
+                .iter()
+                .filter(|option| {
+                    option.text.to_lowercase().contains(&needle)
+                        || option.value.to_lowercase().contains(&needle)
+                        || option.model.to_lowercase().contains(&needle)
+                        || option.agent.to_lowercase().contains(&needle)
+                        || option.provider.id().contains(&needle)
+                })
+                .cloned()
+                .collect()
+        };
+        if !options.is_empty() {
+            out.push(ChoiceGroup {
+                agent: group.agent.clone(),
+                label: group.label.clone(),
+                options,
+            });
+        }
+    }
+    out
+}
+
+/// The brand icon of a role's current model: saved override or preset default.
+pub fn provider_for_choice(
+    preset: Option<PresetId>,
+    key: RoleKey,
+    settings: &HubSettings,
+    catalog: &Catalog,
+) -> Provider {
+    if let Some(saved) = settings.role(key) {
+        let saved_key = override_base_key(saved);
+        let (options, _) = pool_for(catalog, key);
+        if let Some(found) = options
+            .iter()
+            .find(|option| option.key.as_str() == saved_key.as_str())
+        {
+            return provider_for_model(
+                Some(&found.base.agent),
+                found.base.model.as_deref(),
+                found.base.provider.as_deref(),
+                Some(&found.text),
+                found.base.alibaba == Some(true),
+            );
+        }
+        return provider_for_model(
+            Some(&saved.agent),
+            saved.model.as_deref(),
+            saved.provider.as_deref(),
+            saved.label.as_deref(),
+            saved.alibaba == Some(true),
+        );
+    }
+    provider_for_model(None, None, None, Some(&default_model(preset, key)), false)
+}
+
+/// The default agent ID to pre-select when typing a custom model for a role.
+pub fn default_agent_for_role(
+    preset: Option<PresetId>,
+    key: RoleKey,
+    settings: &HubSettings,
+) -> &'static str {
+    if let Some(saved) = settings.role(key)
+        && let Some(agent) = valid_custom_agent(&saved.agent)
+    {
+        return agent;
+    }
+    infer_agent_for_model(&default_model(preset, key), "deepseek")
+}
+
+/// Portable JSON text for the current preset: labels are local-only and unset roles are left out.
+pub fn portable_preset_json(settings: &HubSettings) -> String {
+    let preset = match settings.preset {
+        None => "null".to_owned(),
+        Some(id) => serde_json::to_string(&id).unwrap_or_else(|_| "null".to_owned()),
+    };
+    let mut roles = Vec::new();
+    for key in RoleKey::ALL {
+        let Some(saved) = settings.role(key) else {
+            continue;
+        };
+        let mut rest = saved.clone();
+        rest.label = None;
+        let text = serde_json::to_string_pretty(&rest).unwrap_or_else(|_| "{}".to_owned());
+        let lines: Vec<&str> = text.lines().collect();
+        let mut entry = format!(
+            "    \"{}\": {}",
+            key.setting_name(),
+            lines.first().copied().unwrap_or("{")
+        );
+        for line in lines.iter().skip(1).take(lines.len().saturating_sub(2)) {
+            entry.push_str("\n      ");
+            entry.push_str(line.trim_start());
+        }
+        entry.push_str("\n    }");
+        roles.push(entry);
+    }
+    if roles.is_empty() {
+        format!("{{\n  \"version\": 1,\n  \"preset\": {preset},\n  \"roles\": {{}}\n}}")
+    } else {
+        format!(
+            "{{\n  \"version\": 1,\n  \"preset\": {preset},\n  \"roles\": {{\n{}\n  }}\n}}",
+            roles.join(",\n")
+        )
+    }
+}
+
 fn is_worker_model(key: RoleKey) -> bool {
     matches!(
         key,
@@ -425,10 +651,14 @@ fn pool_for(catalog: &Catalog, key: RoleKey) -> (&[ModelOption], &[ModelGroup]) 
 pub struct ChoiceOption {
     pub value: String,
     pub text: String,
+    pub agent: String,
+    pub model: String,
+    pub provider: Provider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChoiceGroup {
+    pub agent: String,
     pub label: String,
     pub options: Vec<ChoiceOption>,
 }
@@ -496,7 +726,33 @@ pub fn model_choice(
     let effort = saved
         .and_then(|saved| saved.effort.clone())
         .unwrap_or_default();
-    let efforts = if levels.is_empty() {
+    let efforts = if unknown.is_some() {
+        let mut custom_levels: Vec<String> = CUSTOM_EFFORTS
+            .iter()
+            .map(|level| (*level).to_owned())
+            .collect();
+        if !effort.is_empty() && !custom_levels.iter().any(|level| level == &effort) {
+            custom_levels.push(effort.clone());
+        }
+        let mut efforts = Vec::with_capacity(custom_levels.len() + 1);
+        efforts.push(ChoiceOption {
+            value: String::new(),
+            text: "Default".to_owned(),
+            agent: String::new(),
+            model: String::new(),
+            provider: Provider::Generic,
+        });
+        for level in custom_levels {
+            efforts.push(ChoiceOption {
+                value: level.clone(),
+                text: level,
+                agent: String::new(),
+                model: String::new(),
+                provider: Provider::Generic,
+            });
+        }
+        efforts
+    } else if levels.is_empty() {
         Vec::new()
     } else {
         let default_text = match found {
@@ -509,11 +765,17 @@ pub fn model_choice(
         efforts.push(ChoiceOption {
             value: String::new(),
             text: default_text,
+            agent: String::new(),
+            model: String::new(),
+            provider: Provider::Generic,
         });
         for level in levels {
             efforts.push(ChoiceOption {
                 value: level.clone(),
                 text: level,
+                agent: String::new(),
+                model: String::new(),
+                provider: Provider::Generic,
             });
         }
         efforts
@@ -538,9 +800,19 @@ pub fn model_choice(
                         .strip_prefix(&prefix)
                         .map(str::to_owned)
                         .unwrap_or_else(|| option.text.clone()),
+                    agent: option.base.agent.clone(),
+                    model: option.base.model.clone().unwrap_or_default(),
+                    provider: provider_for_model(
+                        Some(&option.base.agent),
+                        option.base.model.as_deref(),
+                        option.base.provider.as_deref(),
+                        Some(&option.text),
+                        option.base.alibaba == Some(true),
+                    ),
                 })
                 .collect();
             ChoiceGroup {
+                agent: group.agent.clone(),
                 label,
                 options: group_options,
             }

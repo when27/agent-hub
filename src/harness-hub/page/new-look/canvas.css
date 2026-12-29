@@ -99,9 +99,12 @@
 
 .card-meta {
   position: absolute; top: 23px; left: 56px; right: 11px; height: 16px;
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  display: flex; align-items: center; gap: 4px;
+  overflow: hidden; white-space: nowrap;
   font: var(--type-small); color: var(--fg3);
 }
+.card-meta-icon { display: inline-flex; flex: none; align-items: center; }
+.card-meta-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .card-body { display: flex; flex-direction: column; min-width: 0; margin: 55px 12px 0; padding-bottom: 10px; }
 

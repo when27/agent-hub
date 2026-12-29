@@ -1,8 +1,8 @@
 //! What the manager window draws, with the controls of [`crate::new_look`].
 
 use super::state::{
-    ButtonId, ClientInfo, ConfirmKind, Dialog, ManagerState, Page, Phase, event_status_word,
-    is_https_url, mode_name, normalize_mode,
+    ButtonId, ClientInfo, ConfirmKind, Dialog, ManagerState, Page, Phase, ReaStatus,
+    event_status_word, is_https_url, mode_name, normalize_mode,
 };
 use crate::new_look::controls::{Button, Field, on_off};
 use crate::new_look::icon;
@@ -1017,6 +1017,182 @@ fn maintenance_page(ui: &mut Ui, state: &mut ManagerState, look: &Look, now_ms: 
             });
         },
     );
+    part(
+        ui,
+        look,
+        false,
+        "Reverse Engineer Anything (REA)",
+        "Optional file analysis integration. Agent Hub can install a pinned REA release under its own local folder, keep the upstream license, and register it with DeepSeek Harness. Game-specific workflows stay in your projects.",
+        |ui| {
+            page::show_text(
+                ui,
+                "Reverse Engineer Anything (REA) by morluto and contributors · Copyright (c) 2026 morluto · MIT License",
+                TEXT,
+                look.fg2,
+            );
+            ui.add_space(4.0);
+            button_row(ui, |ui| {
+                let _ = vendor_link(
+                    ui,
+                    look,
+                    true,
+                    "https://github.com/morluto/rea",
+                    "github.com/morluto/rea",
+                );
+                let _ = vendor_link(
+                    ui,
+                    look,
+                    true,
+                    "https://www.npmjs.com/package/rea-agents",
+                    "npm: rea-agents",
+                );
+            });
+            let (status_text, providers_text, previous) = {
+                let rea = state.status.as_ref().and_then(|status| status.rea.as_ref());
+                (
+                    rea_status_text(rea),
+                    rea_providers_text(rea),
+                    rea.and_then(|rea| rea.previous_version.clone()),
+                )
+            };
+            ui.add_space(8.0);
+            page::show_text(ui, &status_text, TEXT, look.fg2);
+            if !providers_text.is_empty() {
+                ui.add_space(2.0);
+                page::show_text(ui, &providers_text, SMALL, look.fg3);
+            }
+            ui.add_space(8.0);
+            page::show_text(ui, "REA version", STRONG, look.fg);
+            ui.add_space(6.0);
+            ui.add_enabled_ui(enabled, |ui| {
+                let response = Field::new("REA version", &mut state.rea_version)
+                    .hint("7.2.0")
+                    .show(ui, look);
+                if response.changed() {
+                    state.rea_version_touched = true;
+                }
+                let _ = checkbox(
+                    ui,
+                    look,
+                    &mut state.rea_pin,
+                    "Pin this version (no automatic updates)",
+                );
+            });
+            ui.add_space(4.0);
+            if let Some(value) = switch_row(
+                ui,
+                look,
+                enabled,
+                "Update REA automatically when Harness Hub opens",
+                state.rea_auto_update,
+            ) {
+                state.click(ButtonId::ReaAutoUpdate(value), now_ms);
+            }
+            ui.add_space(4.0);
+            page::show_text(
+                ui,
+                "Automatic updates check at most once a day, install into a new folder, verify REA's doctor check, MCP tools and a sample file, and keep the previous version for rollback.",
+                SMALL,
+                look.fg3,
+            );
+            ui.add_space(10.0);
+            ui.add_enabled_ui(enabled, |ui| {
+                button_row(ui, |ui| {
+                    if Button::main("Install / Update").show(ui, look).clicked() {
+                        state.click(ButtonId::ReaInstall, now_ms);
+                    }
+                    if Button::plain("Check updates").show(ui, look).clicked() {
+                        state.click(ButtonId::ReaCheck, now_ms);
+                    }
+                    ui.add_enabled_ui(previous.is_some(), |ui| {
+                        if Button::plain("Rollback").show(ui, look).clicked() {
+                            state.click(ButtonId::ReaRollback, now_ms);
+                        }
+                    });
+                    if Button::plain("Remove").show(ui, look).clicked() {
+                        state.click(ButtonId::ReaRemove, now_ms);
+                    }
+                });
+            });
+        },
+    );
+}
+
+fn rea_status_text(rea: Option<&ReaStatus>) -> String {
+    let Some(rea) = rea else {
+        return "Checking Reverse Engineer Anything (REA)…".to_owned();
+    };
+    let mut lines = Vec::new();
+    if rea.enabled
+        && let Some(active) = &rea.active_version
+    {
+        let owner = if rea.managed_by == "hub" {
+            "managed by Agent Hub".to_owned()
+        } else {
+            format!("managed by {}", rea.managed_by)
+        };
+        let pinned = rea
+            .pinned_version
+            .as_ref()
+            .map(|version| format!(" · pinned to {version}"))
+            .unwrap_or_default();
+        lines.push(format!("Installed: REA {active} ({owner}){pinned}."));
+    } else {
+        lines.push("Not installed (optional — run agent-hub rea install).".to_owned());
+    }
+    if !rea.node_message.is_empty() {
+        lines.push(if rea.node_ok {
+            rea.node_message.clone()
+        } else {
+            format!("Runtime: {}", rea.node_message)
+        });
+    }
+    if let Some(staged) = &rea.pending_activation {
+        lines.push(format!(
+            "REA {staged} is staged and activates when sessions are idle."
+        ));
+    }
+    if let Some(review) = &rea.pending_review {
+        lines.push(format!(
+            "REA {} needs review before installing ({}).",
+            review.version, review.reason
+        ));
+    }
+    if let Some(error) = &rea.last_error {
+        lines.push(format!("Last error: {error}"));
+    }
+    lines.join(" ")
+}
+
+fn rea_providers_text(rea: Option<&ReaStatus>) -> String {
+    let Some(rea) = rea else {
+        return String::new();
+    };
+    if rea.providers.is_empty() {
+        return "Providers: none detected yet. Native analysis tasks are unavailable.".to_owned();
+    }
+    let available: Vec<&str> = rea
+        .providers
+        .iter()
+        .filter(|provider| provider.available)
+        .map(|provider| provider.id.as_str())
+        .collect();
+    let missing: Vec<&str> = rea
+        .providers
+        .iter()
+        .filter(|provider| !provider.available)
+        .map(|provider| provider.id.as_str())
+        .collect();
+    let mut text = if available.is_empty() {
+        "Providers: none available".to_owned()
+    } else {
+        format!("Providers: {} available", available.join(", "))
+    };
+    if !missing.is_empty() {
+        text.push_str(&format!("; unavailable (optional): {}", missing.join(", ")));
+    }
+    text.push('.');
+    text
 }
 
 fn settings_page(ui: &mut Ui, state: &mut ManagerState, look: &Look, now_ms: f64) {

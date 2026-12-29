@@ -578,6 +578,67 @@ fn busy_reset_on_hello_ignores_stale_answers() {
 }
 
 #[test]
+fn canvas_refresh_waits_for_synced_and_reports_a_failed_reconnect() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    while commands.try_recv().is_ok() {}
+
+    // A plain synced message is not a refresh.
+    send_message(&mut app, StreamMessage::Synced);
+    assert_eq!(app.test_note(), None);
+    while commands.try_recv().is_ok() {}
+
+    app.refresh_current_page();
+    assert!(matches!(commands.try_recv(), Ok(ClientCommand::Reconnect)));
+    assert_eq!(app.test_note(), None, "not announced before synced");
+    send_message(&mut app, StreamMessage::Synced);
+    assert_eq!(app.test_note(), Some("Refreshed Canvas."));
+
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut failed = app::ShellApp::new(handle, None, None, false);
+    while commands.try_recv().is_ok() {}
+    failed.refresh_current_page();
+    assert_eq!(failed.test_note(), None);
+    failed.handle_event(ClientEvent::Disconnected { retry_in_ms: 1000 }, 20.0);
+    assert_eq!(failed.test_note(), Some("Could not refresh Canvas."));
+}
+
+#[test]
+fn rea_check_and_update_send_their_own_actions() {
+    use crate::new_look::rea::Action;
+    let ctx = egui::Context::default();
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    while commands.try_recv().is_ok() {}
+
+    app.apply_rea_action(Action::Check, &ctx, 0.0);
+    match commands.try_recv().expect("the check request") {
+        ClientCommand::Request(Request::ReaAction { body }) => {
+            assert_eq!(body["action"], "check");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::ReaAction {
+                body: serde_json::json!({ "action": "check" }),
+            },
+            result: Ok(serde_json::json!({ "ok": true, "message": "Checked." })),
+        },
+        10.0,
+    );
+    while commands.try_recv().is_ok() {}
+
+    app.apply_rea_action(Action::Update, &ctx, 20.0);
+    match commands.try_recv().expect("the update request") {
+        ClientCommand::Request(Request::ReaAction { body }) => {
+            assert_eq!(body["action"], "update");
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+}
+
+#[test]
 fn manage_agent_hub_request_ignores_a_second_click_and_shows_failures() {
     let (handle, mut commands) = crate::client::test_handle();
     let mut app = app::ShellApp::new(handle, None, None, false);

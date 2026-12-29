@@ -504,8 +504,9 @@ The Harness Hub window shows the presets and the pipeline run next to your chats
 - Choose another model or effort for a role right in that list. What you choose counts for every preset, and the
   auditor's model is also the final judge's in High. Each list starts with the default, such as
   "Default: DeepSeek Alibaba · high", so you know what you go back to. An arrow next to a role puts its default back, and
-  **Reset all** does it for every role. The models come from your agents (`list_models`, `GET /models`); **Refresh models**
-  asks them again.
+  **Reset all** does it for every role. The model pickers let you search models from your agents (`list_models`,
+  `GET /models`) or type a custom model ID directly; **Refresh models** asks them again, and **Copy preset** copies the
+  current preset as JSON.
 - **Templates** at the top right are ready-made choices of preset and models.
 - **Pipeline** on the same page follows a run of High: which step it's at, who works in which locked folder, what each
   reviewer handed in, the verdict and the round of fixes. With several runs, you choose which one to show.

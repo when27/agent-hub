@@ -1,8 +1,10 @@
 // The details beside the canvas: a chat, a helper or an AI program. What it says comes from panel-model.js.
 import { nodeMarkdown } from "../inspector.js";
+import { getCanvasTrees } from "../model.js";
 import { List, makeButton } from "./controls.js";
 import { ROLE_ICONS } from "./frame-model.js";
 import { panelContent, SEARCH_FROM, STEP_KINDS, stepMatches, stepRows, stepsCount, stepsNote } from "./panel-model.js";
+import { nodeProviderInfo, syncProviderIcon } from "./provider-icons.js";
 import { byId, fillCrewBadge, make, makeBadge, makeIcon } from "./sidebar.js";
 
 const STICK_PX = 40, MIN_W = 300, MAX_W = 560, DEFAULT_W = 380, KEY_STEP = 20, CALL_PREFIX = "call:";
@@ -52,6 +54,14 @@ const makeIconButton = (className, icon, title, label = title) => {
   return button;
 };
 
+function nodeProviderInfoAt(state, nodeId) {
+  for (const tree of getCanvasTrees(state, "all")) {
+    const node = tree.nodes.find((entry) => entry.id === nodeId);
+    if (node) return nodeProviderInfo(node);
+  }
+  return null;
+}
+
 export class DetailsPanel {
   constructor({ onOpen, onClose, onLocate, onPutBack, onCopy, onChange, isMoved }) {
     Object.assign(this, { onOpen, onClose, onLocate, onPutBack, onCopy, onChange, isMoved });
@@ -91,7 +101,10 @@ export class DetailsPanel {
     this.stateEl.append(this.stateIconEl, this.stateWordEl);
     const headTop = make("div", "panel-head-top");
     headTop.append(this.roleText, this.stateEl);
+    this.lineIcon = make("span", "panel-line-icon");
+    this.lineTextEl = make("span", "panel-line-text");
     this.lineText = make("div", "panel-line");
+    this.lineText.append(this.lineIcon, this.lineTextEl);
     this.headActions = make("div", "panel-head-actions");
     this.navButtons = {};
     for (const [name, icon, title, label] of HEAD_BUTTONS) {
@@ -342,8 +355,10 @@ export class DetailsPanel {
 
   renderHead(content) {
     const isProgram = content.kind === "program", nav = content.neighbours ?? {};
+    const providerInfo = isProgram ? null : nodeProviderInfoAt(this.state, this.nodeId);
+    const providerKey = syncProviderIcon(this.lineIcon, providerInfo, 14);
     const key = JSON.stringify([content.kind, content.role, content.roleLabel, content.line, content.status, content.word,
-      nav.above ?? null, nav.previous ?? null, nav.next ?? null]);
+      nav.above ?? null, nav.previous ?? null, nav.next ?? null, providerKey]);
     if (key === this.drawn.head) return;
     this.drawn.head = key;
     this.badge.classList.toggle("hidden", isProgram);
@@ -360,7 +375,7 @@ export class DetailsPanel {
       this.stateIconEl.className = `icon icon-${status}`;
     }
     setText(this.stateWordEl, content.word);
-    setText(this.lineText, content.line);
+    setText(this.lineTextEl, content.line);
     setTitle(this.lineText, content.line);
     for (const [name] of HEAD_BUTTONS) this.navButtons[name].disabled = !nav[name];
   }

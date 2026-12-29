@@ -211,6 +211,17 @@ export class SkillsPage {
     this.onChange();
   }
 
+  /** Reloads the list and the file that is open, unless the open file has unsaved edits. */
+  async reload() {
+    await this.refresh();
+    const { openKey } = this;
+    if (!openKey || openKey.startsWith("new:")) return;
+    const draft = this.drafts.get(openKey);
+    if (draft && (draft.isBusy || draft.isLoading || isUnsaved(draft))) return;
+    this.drafts.delete(openKey);
+    await this.open(openKey);
+  }
+
   /** Takes in a new list. A text with changes whose file is gone becomes a new skill, so nothing typed is lost. */
   takeList(list) {
     Object.assign(this, { data: list, error: "" });

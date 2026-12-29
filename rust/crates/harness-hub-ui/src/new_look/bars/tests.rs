@@ -437,11 +437,13 @@ fn the_note_keeps_the_icon_until_there_is_room_for_its_text() {
 fn only_the_offline_note_has_the_refresh_icon() {
     let ctx = context(egui::Theme::Dark);
     let mut spec = TopSpec::canvas();
-    for (note, has_icon) in [("Copied.", false), (OFFLINE_NOTE, true)] {
+    for (note, has_note_icon) in [("Copied.", false), (OFFLINE_NOTE, true)] {
         spec.note = Some(note);
         let (_, drawn) = render_top(&ctx, 600.0, 1200.0, spec, vec![]);
         assert!(drawn.shows(note));
-        assert_eq!(drawn.shows(icon::REFRESH.glyph), has_icon, "{note}");
+        let count = drawn.rects(icon::REFRESH.glyph).len();
+        let expected = 1 + usize::from(has_note_icon); // the page's refresh button, and the note's icon
+        assert_eq!(count, expected, "{note}");
     }
 }
 

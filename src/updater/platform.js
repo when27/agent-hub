@@ -153,3 +153,25 @@ export function windowsFile(env, ...parts) {
   if (!win32.isAbsolute(base)) throw new Error("The Windows folder could not be found.");
   return win32.join(base, ...parts);
 }
+
+/** Loads the optional REA integration, or returns null in a minimal copy without it. */
+export async function loadReaModule() {
+  try {
+    return await import("../rea/index.js");
+  } catch (error) {
+    if (error?.code === "ERR_MODULE_NOT_FOUND") return null;
+    throw error;
+  }
+}
+
+/** The planned-change line for a REA action that a dry run did not perform. */
+export function reaDryRunMessage(action, version) {
+  const descriptions = {
+    install: `Would install REA ${version ?? "7.2.0"} and update the selected client registrations.`,
+    update: "Would check for and install the latest stable REA release.",
+    rollback: "Would roll back REA to the previous working version.",
+    remove: "Would remove REA and its manager-created client registrations.",
+    settings: "Would save the REA version, pin and automatic update settings.",
+  };
+  return descriptions[action] ?? `Would run REA action ${String(action).slice(0, 40)}.`;
+}

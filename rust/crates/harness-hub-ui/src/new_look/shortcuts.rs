@@ -17,7 +17,7 @@ const KEY_SIDE: f32 = 7.0;
 const KEY_GAP: f32 = 4.0;
 
 /// The same as in the page's dialog.
-pub const ROWS: [(&str, &[&str]); 17] = [
+pub const ROWS: [(&str, &[&str]); 18] = [
     ("Find a card", &["/"]),
     ("Fit the cards to the window", &["F"]),
     ("Arrange the cards", &["A"]),
@@ -27,6 +27,7 @@ pub const ROWS: [(&str, &[&str]); 17] = [
     ("Show what is running", &["2"]),
     ("Show everything", &["3"]),
     ("Open Presets & Pipeline", &["P"]),
+    ("Refresh the current page", &["R"]),
     ("Fold, hide or show the sidebar", &["Ctrl", "B"]),
     ("Previous or next card in the details", &["[", "]"]),
     ("Close this, a search or the details", &["Esc"]),

@@ -18,7 +18,7 @@ use super::page;
 use super::theme::Look;
 use crate::shell::presets::Action;
 use eframe::egui::Ui;
-use hub_protocol::{HubSettings, PresetId};
+use hub_protocol::{HubSettings, PresetId, RoleKey};
 use serde_json::{Value, json};
 
 const MOST_WIDTH: f32 = 1120.0;
@@ -58,6 +58,30 @@ impl Room {
     }
 }
 
+/// The one open model picker: its search text, the agent chip that the user chose for a custom
+/// model, and the option that the keyboard is on.
+#[derive(Default)]
+pub(super) struct Picker {
+    open: Option<RoleKey>,
+    query: String,
+    selected_agent: Option<&'static str>,
+    highlight: Option<usize>,
+    focus_search: bool,
+    focus_trigger: bool,
+    scroll_highlight: bool,
+}
+
+impl Picker {
+    fn close(&mut self) {
+        self.open = None;
+        self.query.clear();
+        self.selected_agent = None;
+        self.highlight = None;
+        self.focus_search = false;
+        self.scroll_highlight = false;
+    }
+}
+
 /// What the page remembers from one frame to the next.
 #[derive(Default)]
 pub struct Page {
@@ -65,6 +89,7 @@ pub struct Page {
     others: Option<(Option<PresetId>, bool)>,
     /// The run that was chosen in the list.
     run: Option<String>,
+    picker: Picker,
     scroll: page::Scroll,
 }
 
@@ -95,7 +120,7 @@ impl Page {
             Some((of, is_open)) if of == preset => is_open,
             _ => preset.is_none(),
         };
-        let others_open = table::show(ui, look, facts, room, others_open, action);
+        let others_open = table::show(ui, look, facts, room, others_open, &mut self.picker, action);
         self.others = Some((preset, others_open));
         action.refresh_pipeline = pipeline::show(ui, look, facts, room, &mut self.run);
     }

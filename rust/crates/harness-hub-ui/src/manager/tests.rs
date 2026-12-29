@@ -403,6 +403,19 @@ fn idle_state() -> ManagerState {
     state.take_outbox();
     state
 }
+
+#[test]
+fn rea_check_asks_for_the_read_only_check_action() {
+    let mut state = idle_state();
+    let call = call_for(&mut state, ButtonId::ReaCheck, 0.0);
+    assert_eq!(call.payload, json!({"action":"rea","reaAction":"check"}));
+    assert!(
+        state
+            .progress_text(0.0)
+            .unwrap()
+            .starts_with("Checking for Reverse Engineer Anything (REA) updates")
+    );
+}
 fn last_call(state: &mut ManagerState) -> Call {
     let calls = state.take_outbox();
     assert_eq!(calls.len(), 1, "expected one queued call: {calls:?}");

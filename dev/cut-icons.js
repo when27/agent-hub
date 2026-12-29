@@ -17,12 +17,12 @@ const ICONS = {
     stopped: "stop-circle", closed: "archive", unknown: "question", spark: "sparkle",
     mark: "tree-structure", pinned: "push-pin",
     // The open page in the sidebar. The canvas has the mark.
-    "users-open": "users-three", "puzzle-open": "puzzle-piece", "skills-open": "graduation-cap", "tools-open": "toolbox", "terminal-open": "terminal-window", "scroll-open": "scroll", "gear-open": "gear-six", "wrench-open": "wrench",
+    "users-open": "users-three", "puzzle-open": "puzzle-piece", "skills-open": "graduation-cap", "tools-open": "toolbox", "rea-open": "microscope", "terminal-open": "terminal-window", "scroll-open": "scroll", "gear-open": "gear-six", "wrench-open": "wrench",
   },
   // Bold: in menus, buttons and fields. The hollow circle is the one state that is not filled.
   bold: {
     idle: "circle",
-    tree: "tree-structure", users: "users-three", puzzle: "puzzle-piece", skills: "graduation-cap", tools: "toolbox", trophy: "", file: "file-text", trash: "", offline: "plugs", terminal: "terminal-window", scroll: "", gear: "gear-six", wrench: "", window: "app-window",
+    tree: "tree-structure", users: "users-three", puzzle: "puzzle-piece", skills: "graduation-cap", tools: "toolbox", rea: "microscope", trophy: "", file: "file-text", trash: "", offline: "plugs", terminal: "terminal-window", scroll: "", gear: "gear-six", wrench: "", window: "app-window",
     close: "x", copy: "", check: "", search: "magnifying-glass", "caret-down": "", "caret-left": "", "caret-right": "",
     parent: "arrow-up", locate: "crosshair", update: "arrow-circle-up", sidebar: "sidebar-simple", clear: "eraser", arrange: "squares-four",
     fit: "corners-out", plus: "", minus: "", keyboard: "", eye: "", refresh: "arrow-clockwise", reset: "arrow-counter-clockwise",

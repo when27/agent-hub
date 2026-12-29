@@ -79,21 +79,48 @@ function findProblems() {
   return [...new Set(problems)];
 }
 
-/** Runs in the page: opens Presets & Pipeline with every model list on it, two of them with an effort. */
+/** Runs in the page: opens Presets & Pipeline with every model picker on it, two of them with an effort. */
 async function openPresets() {
   const until = async (isTrue) => {
     for (let frame = 0; frame < 300 && !isTrue(); frame += 1) await new Promise(requestAnimationFrame);
   };
+  const frames = async (count) => {
+    for (let frame = 0; frame < count; frame += 1) await new Promise(requestAnimationFrame);
+  };
   document.querySelector('.page-row[data-page="presets"]').click();
-  const list = (role) => document.querySelector(`select[aria-label="${role}: model"]`);
-  await until(() => list("Implementor")?.options.length > 3);
+  const trigger = (role) => document.querySelector(`#presets-page [aria-label="${role}: model"]`);
+  await until(() => document.querySelectorAll("#presets-page .model-picker-trigger").length === 12);
+  // Wait for the model catalog: open the picker, check its search and provider icons, then close it again.
+  let loaded = false;
+  for (let attempt = 0; attempt < 300 && !loaded; attempt += 1) {
+    trigger("Implementor").click();
+    await frames(2);
+    const popover = document.querySelector(".model-picker-popover");
+    if (popover) {
+      const options = popover.querySelectorAll(".model-picker-option");
+      if (options.length > 3) {
+        if (!popover.querySelector(".model-picker-search") || !popover.querySelector(".provider-icon")) {
+          throw new Error("the model picker is missing its search or provider icons");
+        }
+        loaded = true;
+      }
+      const search = popover.querySelector(".model-picker-search");
+      if (search) search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await until(() => !document.querySelector(".model-picker-popover"));
+    }
+    await frames(2);
+  }
+  if (!loaded) throw new Error("the model picker did not load its options");
   const high = [...document.querySelectorAll(".team-card")].at(-1);
   high.click();
   await until(() => high.getAttribute("aria-pressed") === "true");
   document.querySelector(".team-others").open = true;
   for (const role of ["Implementor", "Reviewer 1"]) {
-    list(role).selectedIndex = 4;
-    list(role).dispatchEvent(new Event("change"));
+    trigger(role).click();
+    await until(() => document.querySelectorAll(".model-picker-option").length > 3);
+    const options = [...document.querySelectorAll(".model-picker-option")];
+    options[Math.min(4, options.length - 1)].click();
+    await until(() => !document.querySelector(".model-picker-popover"));
   }
   await until(() => document.querySelectorAll(".model-choice > .button:not(.hidden)").length === 2);
   // A badge that pops in is too large for a moment.
@@ -117,6 +144,7 @@ async function openPart(name) {
     "a tool": { page: "tools", press: '#tools-page .library-row[data-key="hybrid_search"]', wanted: ".tool-params" },
     changelog: { wanted: ".changelog-article h2" },
     settings: { wanted: ".setting" },
+    rea: { wanted: ".rea-credit" },
   }[name];
   document.querySelector(`.page-row[data-page="${page}"]`).click();
   if (press) {
@@ -135,7 +163,7 @@ function findOverlaps(root) {
   if (page.scrollWidth > page.clientWidth) problems.push(`it is too narrow by ${page.scrollWidth - page.clientWidth}`);
   // A crew badge has its state on its corner, a step and the leader board reach into the margin, one button floats, a field
   // has its icon and a switch its radio buttons inside, and running text wraps.
-  const mayStickOut = "option, optgroup, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, .field > .icon, .switch *, .board-list, pre *, li *, p *";
+  const mayStickOut = "option, optgroup, svg *, .crew *, .panel-step, .panel-edge, .panel-jump, .panel-section-head > .button, .field > .icon, .switch *, .board-list, pre *, li *, p *";
   const parts = [...page.querySelectorAll("*")].filter((el) => isSeen(el) && !el.matches(mayStickOut));
   for (const part of parts) {
     const a = part.getBoundingClientRect();
@@ -156,9 +184,12 @@ function findPresetProblems() {
   const problems = [];
   const isSeen = (el) => el.checkVisibility();
   const nameOf = (el) => el.getAttribute("aria-label");
-  const lists = [...document.querySelectorAll("#presets-page .is-model > select")].filter(isSeen);
-  if (lists.length !== 12) problems.push(`there are ${lists.length} model lists, not 12`);
-  for (const list of lists) if (list.clientWidth < 150) problems.push(`${nameOf(list)} is only ${list.clientWidth} wide`);
+  const lists = [...document.querySelectorAll("#presets-page .model-picker-trigger")].filter(isSeen);
+  if (lists.length !== 12) problems.push(`there are ${lists.length} model pickers, not 12`);
+  for (const list of lists) {
+    if (list.clientWidth < 150) problems.push(`${nameOf(list)} is only ${list.clientWidth} wide`);
+    if (!list.querySelector(".provider-icon")) problems.push(`${nameOf(list)} has no provider icon`);
+  }
   const bar = document.querySelector(".top-bar");
   if (bar.scrollWidth > bar.clientWidth) problems.push("the top bar is too narrow");
   if (!isSeen(document.getElementById("templates-btn"))) problems.push("the templates are missing");
@@ -188,7 +219,7 @@ export async function checkFrame({ send, run }) {
   });
   const parts = { details: "#inspector", settings: "#settings-page", changelog: "#changelog-page", plugins: "#plugins-page", presets: "#presets-page",
     skills: "#skills-page", "a skill": "#skills-page", "a locked skill": "#skills-page", "a new skill": "#skills-page",
-    tools: "#tools-page", "a tool": "#tools-page" };
+    tools: "#tools-page", "a tool": "#tools-page", rea: "#rea-page" };
   for (const [part, root] of Object.entries(parts)) {
     await run(part === "presets" ? `(${openPresets})()` : `(${openPart})("${part}")`);
     await atEachSize(async (sidebar, _width, state) => {

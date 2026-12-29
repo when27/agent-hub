@@ -13,7 +13,7 @@ mod text_box;
 
 pub use button::Button;
 pub use field::Field;
-pub use list::{Row, list, list_id, list_of_rows, open_list};
+pub use list::{Row, list, list_id, open_list};
 pub use switch::{SwitchKind, on_off, switch, switch_width};
 pub use text_box::text_box;
 
@@ -46,7 +46,13 @@ pub(super) fn focus_ring_inside(ui: &Ui, look: &Look, response: &Response) {
 }
 
 /// The ground and border of a field or list.
-fn field_box(ui: &Ui, look: &Look, rect: Rect, response: &Response, is_wrong: bool) -> RectShape {
+pub(super) fn field_box(
+    ui: &Ui,
+    look: &Look,
+    rect: Rect,
+    response: &Response,
+    is_wrong: bool,
+) -> RectShape {
     let is_hovered = ui.is_enabled() && ui.rect_contains_pointer(rect);
     let (width, plain, lit) = if response.has_focus() {
         (FOCUS_WIDTH, look.accent_line, look.accent_line)

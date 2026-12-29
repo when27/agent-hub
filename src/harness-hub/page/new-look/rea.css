@@ -1,0 +1,172 @@
+/* The REA page: credit, managed status, registrations, providers and read-only identification. */
+
+.rea-body { display: flex; flex-direction: column; gap: 22px; max-width: 1120px; }
+
+/* The original creator credit */
+
+.rea-credit {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 3px 0 var(--shadow);
+}
+.rea-credit-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 7px 0 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 26px;
+}
+.rea-credit-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rea-credit-title { margin: 0; color: var(--fg); font: var(--type-lead-title); }
+.rea-credit-line { margin: 0; color: var(--fg2); overflow-wrap: anywhere; }
+.rea-credit-links { display: flex; flex-wrap: wrap; gap: 6px 16px; min-width: 0; }
+.rea-credit-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--fg3); font: var(--type-small); }
+.rea-credit-label { color: var(--fg2); font: var(--type-strong); }
+.rea-credit-link { min-width: 0; color: var(--accent-line); overflow-wrap: anywhere; }
+.rea-credit-package { color: var(--fg); font: var(--type-mono); }
+
+/* Status and managed updates */
+
+.rea-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 10px;
+  margin: 12px 0 0;
+}
+.rea-fact {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+}
+.rea-fact-label { color: var(--fg3); font: var(--type-small); }
+.rea-fact-value { margin: 3px 0 0; color: var(--fg); font: var(--type-strong); white-space: normal; overflow-wrap: break-word; }
+.rea-fact-value.is-ok { color: var(--done); }
+.rea-fact-value.is-warn { color: var(--warn); }
+.rea-fact-value.is-off { color: var(--fg3); }
+
+.rea-notice.is-error { border-color: var(--failed); color: var(--failed); }
+.rea-action-note { margin-top: 10px; }
+
+.rea-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.rea-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.rea-field-label { color: var(--fg2); font: var(--type-small); }
+.rea-version-field { width: 132px; }
+.rea-check { display: inline-flex; align-items: center; gap: 8px; color: var(--fg2); font: var(--type-medium); cursor: pointer; }
+.rea-actions { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 8px; min-width: 0; }
+
+/* Registrations and analysis providers */
+
+.rea-subhead { margin: 18px 0 0; font: var(--type-heading); }
+.rea-client-list,
+.rea-provider-list,
+.rea-history { margin: 8px 0 0; padding: 0; list-style: none; }
+.rea-client,
+.rea-provider,
+.rea-history-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+.rea-client-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.rea-client-name,
+.rea-provider-name { color: var(--fg); font: var(--type-strong); overflow-wrap: anywhere; }
+.rea-provider-name { flex: 1 1 auto; min-width: 0; }
+.rea-client-detail { color: var(--fg3); font: var(--type-small); overflow-wrap: anywhere; }
+.rea-status {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--inset);
+  color: var(--fg3);
+  font: var(--type-small);
+  white-space: nowrap;
+}
+.rea-status.is-ok { color: var(--done); }
+.rea-status.is-warn { color: var(--warn); }
+.rea-status.is-off { color: var(--fg3); }
+
+/* Read-only file identification */
+
+.rea-identify-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; margin-top: 12px; }
+.rea-path-field { flex: 1 1 280px; }
+.rea-path-field .field { display: block; width: 100%; }
+.rea-result {
+  min-width: 0;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+}
+.rea-result-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; }
+.rea-result-type { color: var(--fg); font: var(--type-heading); overflow-wrap: anywhere; }
+.rea-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: var(--type-small);
+  font-weight: 600;
+}
+.rea-result-file { min-width: 0; color: var(--fg3); font: var(--type-mono); overflow-wrap: anywhere; }
+.rea-result-head > .button { margin-left: auto; }
+.rea-result-facts { margin: 12px 0 0; }
+.rea-result-facts .rea-fact {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.35fr) minmax(0, 1fr);
+  gap: 10px;
+  padding: 7px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: none;
+}
+.rea-result-facts .rea-fact-label { padding-top: 2px; }
+.rea-result-facts .rea-fact-value { margin: 0; font: var(--type-text); }
+.rea-hash-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.rea-hash { min-width: 0; color: var(--fg); font: var(--type-mono); overflow-wrap: anywhere; word-break: break-all; }
+.rea-result-group { margin-top: 14px; }
+.rea-result-heading { margin: 0; font: var(--type-heading); }
+.rea-result-list { margin: 6px 0 0; padding-left: 20px; color: var(--fg2); overflow-wrap: anywhere; }
+.rea-result-list > li { margin-top: 3px; }
+.rea-result-none { margin: 5px 0 0; color: var(--fg3); font: var(--type-small); }
+
+.rea-history-block { margin-top: 16px; }
+.rea-history-name { min-width: 0; color: var(--fg); font: var(--type-strong); overflow-wrap: anywhere; }
+.rea-history-detail { flex: 1 1 200px; min-width: 0; color: var(--fg2); font: var(--type-small); overflow-wrap: anywhere; }
+.rea-history-time { flex: none; color: var(--fg3); font: var(--type-mono); }
+
+@container page (max-width: 619.98px) {
+  .rea-credit { flex-direction: column; padding: 14px; }
+  .rea-result-facts .rea-fact { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .rea-version-field { width: 100%; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rea-credit-link { transition: color 90ms; }
+}

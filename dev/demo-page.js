@@ -4,7 +4,7 @@
 //   node dev/demo-page.js --shot docs/images/harness-hub.png     saves a picture with an invisible Edge or Chrome
 //   node dev/demo-page.js --check                                 measures its bars and cards at many sizes
 //   node dev/demo-page.js --samples                               its colours, text, icons and controls on one sheet
-// --page presets (or plugins, skills, tools, changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
+// --page presets (or plugins, skills, tools, rea, changelog, settings) opens that page first, --preset high sets the preset (none, low, medium or high)
 // --theme, --width, --height, --helpers and --select set the picture: node dev/demo-page.js --shot a.png --helpers 30
 // --empty shows it as it is before the first chat
 // --run runs a script in the page first: --run "document.querySelector('.uml-node').focus()"
@@ -18,6 +18,7 @@ import { parseArgs } from "node:util";
 import { WINDOW_VERSION } from "../src/harness-hub/protocol.js";
 import { createWindowServer, loadPageFiles } from "../src/harness-hub/server.js";
 import { saveSettings } from "../src/harness-hub/settings.js";
+import { REA_CREDIT } from "../src/rea/constants.js";
 import { withPage } from "./demo-browser.js";
 import { makeDemoLibrary } from "./demo-library.js";
 import { DEMO_APP_PLUGINS, makeDemoPlugins } from "./demo-plugins.js";
@@ -55,6 +56,63 @@ function sampleSheet() {
   return { index: read("samples.html").replace("<html", `<html data-theme="${values.theme}"`), files };
 }
 
+/** Made-up REA status and a sample identification so `--page rea` shows every part of the page. */
+const DEMO_REA_SAMPLE = {
+  ok: true,
+  cached: false,
+  inputHash: "8f2c1d7b5e4a6c9d0f1e2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
+  filePath: "C:/work/samples/example-game.exe",
+  reaVersion: "7.2.0",
+  providerVersions: { rea: "7.2.0", ghidra: "11.2.1" },
+  fileType: "PE32+ executable (GUI) x86-64",
+  observations: [
+    "Windows PE image with a single .text section and a .rsrc resource table.",
+    "Imports user32.dll and d3d11.dll, which suggests a native game client.",
+  ],
+  evidence: [
+    { source: "bytes 0-63", note: "DOS MZ header followed by a PE signature at 0x80." },
+    { source: "imports table", note: "d3d11.dll!D3D11CreateDevice" },
+  ],
+  warnings: ["Symbols are stripped, so function names are synthetic."],
+  unresolvedQuestions: ["Which engine built the executable?"],
+  credit: REA_CREDIT,
+};
+const reaDemo = {
+  getStatus: async () => ({
+    credit: REA_CREDIT,
+    enabled: true,
+    managedBy: "hub",
+    activeVersion: "7.2.0",
+    previousVersion: "7.1.0",
+    pinnedVersion: null,
+    autoUpdate: true,
+    node: { ok: true, version: "24.22.1", required: "24.22.1", message: "Node.js 24.22.1 is compatible with REA." },
+    installedVersions: ["7.1.0", "7.2.0"],
+    registrations: [
+      { client: "dsh", profile: "default", file: "C:/Users/demo/.dsh/cordis.patch.yml", created: false, skipped: false },
+      { client: "claude_code", profile: "user", file: "C:/Users/demo/.claude.json", created: false, skipped: true },
+    ],
+    providers: [
+      { id: "ghidra", available: true },
+      { id: "radare2", available: false },
+    ],
+    capabilities: { tools: ["identify_file", "decompile_function"], providers: ["ghidra", "radare2"], availableProviders: ["ghidra"], doctorOk: true, sampleOk: true, runtime: "24.22.1", permissions: [] },
+    lastCheckAt: Date.now() - 3600_000,
+    pendingActivation: null,
+    pendingReview: null,
+    rejectedVersions: [],
+    lastError: null,
+    licensePresent: true,
+  }),
+  action: async (payload) => ({
+    ok: true,
+    action: payload.action,
+    message: "This is a demo, so REA was not changed.",
+    credit: REA_CREDIT,
+  }),
+  identify: async ({ filePath }) => ({ ...DEMO_REA_SAMPLE, filePath, cached: filePath === DEMO_REA_SAMPLE.filePath }),
+};
+
 const hubWindow = createWindowServer({
   pageDir,
   pages: values.samples ? sampleSheet() : undefined,
@@ -65,6 +123,7 @@ const hubWindow = createWindowServer({
   projectRoots: [await makeDemoRuns(stateDir)],
   discoverModels: async () => ({ ...DEMO_MODELS, generatedAt: Date.now() }),
   readAppPlugins: async () => DEMO_APP_PLUGINS,
+  rea: reaDemo,
   onClientUpdate: async () => {
     await sleep(1500);
     return { ok: true, message: "This is a demo, so nothing was updated." };
