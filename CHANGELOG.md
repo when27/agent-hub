@@ -2,12 +2,13 @@
 
 What's new in each version of Agent Hub, newest first.
 
-## Unreleased
+## 1.1.0 (2026-12-29)
 
-This version is a big clean-up. We read every part of Agent Hub again, fixed what turned up, and removed code that nothing used.
-Long lists in Harness Hub can be folded away now, too. Harness Hub also integrates Reverse Engineer Anything (REA) and adds
-model search, custom model typing, provider icons and a page refresh button. And there's a new page where you can fly through
-your indexes in 3D.
+This version is a big clean-up and a smoother look for Harness Hub. We read every part of Agent Hub again, fixed what turned up,
+and removed code that nothing used. Long lists in Harness Hub can be folded away now, and on Windows the native window drops its
+system title bar for a single seamless header. Harness Hub also integrates Reverse Engineer Anything (REA), adds model search,
+custom model typing, provider icons and a page refresh button, and brings a new Indexes page where you can fly through your
+project indexes in 3D.
 
 ### New
 
@@ -29,6 +30,11 @@ your indexes in 3D.
 
 ### Changed
 
+- On Windows, Harness Hub and Agent Hub Manager no longer draw a separate system title bar. Minimize, Maximize/Restore and Close
+  now sit cleanly on the right of the 52 px header. Drag the window by any empty header space, page title or the Harness Hub brand,
+  double-click to maximize or restore, and resize from any edge or corner.
+- The header bar runs seamlessly across the sidebar and main toolbar, with soft dividers between toolbar groups when wide. The
+  Refresh button hides on the Terminal page, where it has nothing to reload.
 - The lists of **Skills** and **Tools** in Harness Hub are easier to read. Titles stand out from what is below them, and a click
   on a title folds its list away. A skill with topics has an arrow that does the same.
 - Your chats and helpers now hear that they should begin with the index. A new session knows nothing about your project yet, so
@@ -78,8 +84,9 @@ Harness Hub:
 - Saving a template with many roles failed because it was too long.
 - A skill you were still writing could disappear: when its file was removed elsewhere, or when it only had a name so far. The
   window keeps it, or asks.
-- In the native window, a failed **Clear** says so, the wheel works above the small overview map, and Escape on another page
-  leaves the canvas alone.
+- In the native window, a failed **Clear** says so, the wheel works above the small overview map, Escape on another page leaves
+  the canvas alone, and closing a maximized or fullscreen window keeps your last normal window size instead of saving the full
+  monitor rectangle.
 
 ### Upgrading
 
