@@ -911,7 +911,7 @@ test("chunk version rebuild does not count old vectors as retained against the v
 });
 
 test("stored embedding chunk version matches the version the manager expects", async t => {
-  const base = tempDir(t, "hub-pi-chunk-version-");
+  const base = fs.realpathSync(tempDir(t, "hub-pi-chunk-version-"));
   const project = path.join(base, "project");
   writeFixture(project, "src/a.js", "export function one() {\n  return 1;\n}\n");
   const { module: embeddings } = mockEmbeddings();
