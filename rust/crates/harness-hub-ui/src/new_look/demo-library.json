@@ -1,5 +1,5 @@
 {
- "now": 1798424609873,
+ "now": 1798662927323,
  "text": "# Release notes\n\n## Before you write\n\n- Read the change log since the last version.\n- Say what the reader sees first, then why it matters.\n- One sentence for each change. No ticket numbers.\n\n## Order\n\n1. New\n2. Changed\n3. Fixed\n4. Upgrading\n",
  "skills": {
   "groups": [
@@ -72,7 +72,7 @@
     "topic": "",
     "file": "SKILL.md",
     "description": "Use before changing, testing, documenting or releasing the agent-hub repository itself: its MCP tools, code search, helpers, skills, settings, installer or updater.",
-    "bytes": 21291,
+    "bytes": 22798,
     "isCore": false,
     "canRemove": false
    },
@@ -84,7 +84,7 @@
     "topic": "",
     "file": "SKILL.md",
     "description": "Use before listing models, asking agents, panels, presets/pipelines or saved DSH provider/model routes through agent-hub, or finding, reading or indexing code.",
-    "bytes": 16878,
+    "bytes": 18123,
     "isCore": false,
     "canRemove": false
    },
@@ -317,6 +317,18 @@
     "canRemove": false
    },
    {
+    "key": "hub/rea/SKILL.md",
+    "group": "hub",
+    "name": "rea",
+    "title": "rea",
+    "topic": "",
+    "file": "SKILL.md",
+    "description": "Use before installing, updating, troubleshooting or using Reverse Engineer Anything (REA) through Agent Hub or Harness Hub to inspect binaries and files.",
+    "bytes": 2352,
+    "isCore": false,
+    "canRemove": false
+   },
+   {
     "key": "hub/skill-writing/SKILL.md",
     "group": "hub",
     "name": "skill-writing",
@@ -324,7 +336,7 @@
     "topic": "",
     "file": "SKILL.md",
     "description": "Use before writing or changing a skill or lasting instructions for agents. Skills always go into Agent Hub, never into a project's or one app's own skill folder.",
-    "bytes": 3861,
+    "bytes": 3916,
     "isCore": false,
     "canRemove": false
    },
@@ -336,7 +348,7 @@
     "topic": "",
     "file": "SKILL.md",
     "description": "Use before adding or updating tests or verifying a change; diff-scoped to changed code and affected tests, not whole repositories.",
-    "bytes": 11886,
+    "bytes": 12196,
     "isCore": false,
     "canRemove": false
    },
@@ -390,7 +402,7 @@
    }
   ],
   "uses": {
-   "since": 1794968609873,
+   "since": 1795206927323,
    "tools": {
     "get_skills": {
      "total": 512,
@@ -398,7 +410,7 @@
      "helpers": 300,
      "week": 171,
      "month": 366,
-     "last": 1798424549873
+     "last": 1798662867323
     },
     "hybrid_search": {
      "total": 340,
@@ -406,7 +418,7 @@
      "helpers": 290,
      "week": 114,
      "month": 243,
-     "last": 1798424489873
+     "last": 1798662807323
     },
     "text_search": {
      "total": 118,
@@ -414,7 +426,7 @@
      "helpers": 80,
      "week": 40,
      "month": 85,
-     "last": 1798424069873
+     "last": 1798662387323
     },
     "ask_deepseek": {
      "total": 61,
@@ -422,7 +434,7 @@
      "helpers": 0,
      "week": 21,
      "month": 44,
-     "last": 1798423769873
+     "last": 1798662087323
     },
     "wait_jobs": {
      "total": 58,
@@ -430,7 +442,7 @@
      "helpers": 0,
      "week": 20,
      "month": 42,
-     "last": 1798423769873
+     "last": 1798662087323
     },
     "find_files": {
      "total": 12,
@@ -438,7 +450,7 @@
      "helpers": 12,
      "week": 4,
      "month": 9,
-     "last": 1798184609873
+     "last": 1798422927323
     }
    },
    "skills": {
@@ -448,7 +460,7 @@
      "helpers": 140,
      "week": 71,
      "month": 152,
-     "last": 1798424429873
+     "last": 1798662747323
     },
     "testing": {
      "total": 131,
@@ -456,7 +468,7 @@
      "helpers": 88,
      "week": 44,
      "month": 94,
-     "last": 1798423889873
+     "last": 1798662207323
     },
     "agent-hub-use": {
      "total": 74,
@@ -464,7 +476,7 @@
      "helpers": 9,
      "week": 25,
      "month": 53,
-     "last": 1798421309873
+     "last": 1798659627323
     },
     "language-notes/rust": {
      "total": 48,
@@ -472,7 +484,7 @@
      "helpers": 31,
      "week": 16,
      "month": 35,
-     "last": 1798416809873
+     "last": 1798655127323
     },
     "auditing": {
      "total": 39,
@@ -480,7 +492,7 @@
      "helpers": 39,
      "week": 13,
      "month": 28,
-     "last": 1798406609873
+     "last": 1798644927323
     },
     "debloating": {
      "total": 21,
@@ -488,7 +500,7 @@
      "helpers": 20,
      "week": 7,
      "month": 16,
-     "last": 1798382609873
+     "last": 1798620927323
     },
     "my-release-notes": {
      "total": 4,
@@ -496,11 +508,11 @@
      "helpers": 0,
      "week": 2,
      "month": 3,
-     "last": 1798250609873
+     "last": 1798488927323
     }
    }
   },
-  "readAt": 1798424609873
+  "readAt": 1798662927323
  },
  "tools": {
   "groups": [
@@ -1008,6 +1020,123 @@
        {
         "name": "limit",
         "description": "",
+        "isRequired": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": "tests",
+    "title": "Tests",
+    "tools": [
+     {
+      "name": "affected_tests",
+      "title": "Find the tests of a change",
+      "description": "Which tests exercise the current change, and why (Node.js test files, Cargo packages). Runs nothing. Returns a plan_id for run_tests. gaps name what it could not judge. Needs project index (auto-opens).",
+      "params": [
+       {
+        "name": "base",
+        "description": "Git ref to compare with (default HEAD).",
+        "isRequired": false
+       },
+       {
+        "name": "scope",
+        "description": "branch: only commits since base; needs a clean working tree.",
+        "isRequired": false
+       },
+       {
+        "name": "paths",
+        "description": "Only these changed files or folders.",
+        "isRequired": false
+       },
+       {
+        "name": "depth",
+        "description": "Steps from a changed file to a test, by import or name (default 2). farther_tests counts the rest.",
+        "isRequired": false
+       },
+       {
+        "name": "plan_id",
+        "description": "Show an earlier plan again.",
+        "isRequired": false
+       },
+       {
+        "name": "offset",
+        "description": "Continue a long list at next_offset.",
+        "isRequired": false
+       },
+       {
+        "name": "limit",
+        "description": "",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "replay_failure",
+      "title": "Repeat a failed test",
+      "description": "Run the file or package of one failure from run_tests again and compare. Any agent of this hub can use the replay_id in the same project for 24 hours.",
+      "params": [
+       {
+        "name": "replay_id",
+        "description": "",
+        "isRequired": true
+       },
+       {
+        "name": "mode",
+        "description": "exact (default) refuses when files changed; current checks a fix.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Time limit for the whole run (default 600).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "Return a job_id at once; continue with wait_jobs.",
+        "isRequired": false
+       }
+      ]
+     },
+     {
+      "name": "run_tests",
+      "title": "Run selected tests",
+      "description": "Run a plan from affected_tests, or named tests, and return counts, the failures and a replay_id for each. passed covers only the tests it ran. Executes the project's code.",
+      "params": [
+       {
+        "name": "plan_id",
+        "description": "",
+        "isRequired": false
+       },
+       {
+        "name": "targets",
+        "description": "Test files, or \"cargo:PACKAGE\".",
+        "isRequired": false
+       },
+       {
+        "name": "run_id",
+        "description": "Read more failures of an earlier run; runs nothing.",
+        "isRequired": false
+       },
+       {
+        "name": "offset",
+        "description": "Continue a long list at next_offset.",
+        "isRequired": false
+       },
+       {
+        "name": "timeout_sec",
+        "description": "Time limit for the whole run (default 600).",
+        "isRequired": false
+       },
+       {
+        "name": "jobs",
+        "description": "Test files at once (default up to 4).",
+        "isRequired": false
+       },
+       {
+        "name": "background",
+        "description": "Return a job_id at once; continue with wait_jobs.",
         "isRequired": false
        }
       ]
@@ -1590,7 +1719,7 @@
      {
       "name": "wait_jobs",
       "title": "Wait for or manage background hub jobs",
-      "description": "Long-poll, inspect status, or cancel backgrounded or auto-yielded ask_* and ask_panel jobs in this connection. Returns immediately when matching jobs finish (up to wait_sec). Waiting on a single finished job returns its output directly.",
+      "description": "Long-poll, inspect status, or cancel backgrounded or auto-yielded ask_*, ask_panel and test jobs in this connection. Returns immediately when matching jobs finish (up to wait_sec). Waiting on a single finished job returns its output directly.",
       "params": [
        {
         "name": "job_ids",
@@ -1836,7 +1965,7 @@
    }
   ],
   "uses": {
-   "since": 1794968609873,
+   "since": 1795206927323,
    "tools": {
     "get_skills": {
      "total": 512,
@@ -1844,7 +1973,7 @@
      "helpers": 300,
      "week": 171,
      "month": 366,
-     "last": 1798424549873
+     "last": 1798662867323
     },
     "hybrid_search": {
      "total": 340,
@@ -1852,7 +1981,7 @@
      "helpers": 290,
      "week": 114,
      "month": 243,
-     "last": 1798424489873
+     "last": 1798662807323
     },
     "text_search": {
      "total": 118,
@@ -1860,7 +1989,7 @@
      "helpers": 80,
      "week": 40,
      "month": 85,
-     "last": 1798424069873
+     "last": 1798662387323
     },
     "ask_deepseek": {
      "total": 61,
@@ -1868,7 +1997,7 @@
      "helpers": 0,
      "week": 21,
      "month": 44,
-     "last": 1798423769873
+     "last": 1798662087323
     },
     "wait_jobs": {
      "total": 58,
@@ -1876,7 +2005,7 @@
      "helpers": 0,
      "week": 20,
      "month": 42,
-     "last": 1798423769873
+     "last": 1798662087323
     },
     "find_files": {
      "total": 12,
@@ -1884,7 +2013,7 @@
      "helpers": 12,
      "week": 4,
      "month": 9,
-     "last": 1798184609873
+     "last": 1798422927323
     }
    },
    "skills": {
@@ -1894,7 +2023,7 @@
      "helpers": 140,
      "week": 71,
      "month": 152,
-     "last": 1798424429873
+     "last": 1798662747323
     },
     "testing": {
      "total": 131,
@@ -1902,7 +2031,7 @@
      "helpers": 88,
      "week": 44,
      "month": 94,
-     "last": 1798423889873
+     "last": 1798662207323
     },
     "agent-hub-use": {
      "total": 74,
@@ -1910,7 +2039,7 @@
      "helpers": 9,
      "week": 25,
      "month": 53,
-     "last": 1798421309873
+     "last": 1798659627323
     },
     "language-notes/rust": {
      "total": 48,
@@ -1918,7 +2047,7 @@
      "helpers": 31,
      "week": 16,
      "month": 35,
-     "last": 1798416809873
+     "last": 1798655127323
     },
     "auditing": {
      "total": 39,
@@ -1926,7 +2055,7 @@
      "helpers": 39,
      "week": 13,
      "month": 28,
-     "last": 1798406609873
+     "last": 1798644927323
     },
     "debloating": {
      "total": 21,
@@ -1934,7 +2063,7 @@
      "helpers": 20,
      "week": 7,
      "month": 16,
-     "last": 1798382609873
+     "last": 1798620927323
     },
     "my-release-notes": {
      "total": 4,
@@ -1942,10 +2071,10 @@
      "helpers": 0,
      "week": 2,
      "month": 3,
-     "last": 1798250609873
+     "last": 1798488927323
     }
    }
   },
-  "readAt": 1798424609873
+  "readAt": 1798662927323
  }
 }

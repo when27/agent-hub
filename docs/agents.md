@@ -31,7 +31,7 @@ after you upgrade. You don't need a second hub registration.
 
 | Mode | When used | Tools |
 | --- | --- | --- |
-| `full` | The default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), `project_index`, `pipeline`, `list_agents`, `list_models`, eligible `ask_<agent>` tools, `ask_panel`, and `wait_jobs` |
+| `full` | The default for interactive sessions at depth zero | `get_skills`, [workspace tools](project-search.md), [testing tools](testing-tools.md), `project_index`, `pipeline`, `list_agents`, `list_models`, eligible `ask_<agent>` tools, `ask_panel`, and `wait_jobs` |
 | `skills-only` | Hub helpers, or any registration with `AGENT_HUB_MODE=skills-only` | `get_skills`; a hub helper with an assigned workspace root also gets the [workspace lookup tools](project-search.md) its `helperTools` setting lists (five by default). With [sub-helper searches](#sub-helper-searches) turned on for its agent, it also gets `delegate_search` |
 
 To give a standalone client only skill access, add `"AGENT_HUB_MODE": "skills-only"` to its MCP server environment.
@@ -64,6 +64,7 @@ Each app gets the tools below. DeepSeek shows them as `mcp__agent-hub__<name>`:
 | `get_symbol_source`, `file_outline`, `symbol_context` | These read live AST declarations with a size cap (`symbol`, `symbols` <= 10, `signature_only`), file declaration outlines, or combined source, callees and callers. All 16 lookup tools also work in read-only mode. Helpers get only the ones listed in `helperTools`. |
 | `inspect_file` | Give it `{"path":"..."}` and it shows what is inside an archive, database, document, program, media or game file. You can pass `entry`, `offset` and `limit`. It needs no index. See [Looking inside other files](file-parsers.md). |
 | `text_search`, `changed_symbols` | These run a live line-by-line search, exact or regex, and list declarations that changed or were removed against a git base. |
+| `affected_tests`, `run_tests`, `replay_failure` | Full connections only, never for helpers. They find the tests that belong to a change, run them and repeat a failure. See [Testing a change](testing-tools.md). |
 | `lsp_lookup` | This finds JS/TS definitions or references by file and position when `features.lsp` is enabled. |
 | `project_index` | Full connections support `status`, `list`, `activate`, `refresh` and `deactivate`. Pass a relative `path` for subfolders. Both `activate` and `refresh` accept `features`, `embeddings` and, after explicit user approval, `allow_large`. |
 | `pipeline` | Full-mode operation presets and the High-preset pipeline. It covers preset info, route preflight, run init/status/list, folder locks, worker reports, compile, blind billboard notes/verdict and patch cycles. Worker counts are capacity (up to N as needed). See [Pipeline and operation presets](pipeline.md). |
@@ -71,7 +72,7 @@ Each app gets the tools below. DeepSeek shows them as `mcp__agent-hub__<name>`:
 | `list_models` | This lists the models, defaults, aliases and effort levels for an agent, with on-demand CLI discovery when supported. It includes saved DSH providers that `ask_deepseek` can call. |
 | `ask_<agent>` | Asks that agent and returns its final answer. |
 | `ask_panel` | Asks several agents at once, read-only, with the answers side by side. |
-| `wait_jobs` | Use it to long-poll, check status or cancel backgrounded or auto-yielded `ask_<agent>` and `ask_panel` jobs in this connection. |
+| `wait_jobs` | Use it to long-poll, check status or cancel backgrounded or auto-yielded `ask_<agent>`, `ask_panel`, `run_tests` and `replay_failure` jobs in this connection. |
 | `work` | Only with `workQueue.enabled`, and never for helpers: these are jobs that other programs, triggers or you handed in. See [Work queue](automation.md#work-queue). |
 | `app_request` | Only when you added a connection with an address, and never for helpers. It asks a program of yours, within the paths you allowed. See [Connections](automation.md#connections). |
 | `delegate_search` | Helper connections only, when enabled. `{"question":"..."}` hands one broad search to a cheaper read-only helper of the same agent. It answers with `file:line` places in at most 300 words. One call at a time, and at most five per helper connection. |

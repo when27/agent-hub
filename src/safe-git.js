@@ -288,7 +288,7 @@ function readBlobs(rootReal, env, ref, paths) {
  * the configuration names, so that happens in a private git directory: no filter, hook or path setting of the
  * repository or the user applies there, and the repository is never written. Call close() when done.
  */
-function isSensitivePath(relPath) {
+export function isSensitivePath(relPath) {
   const segments = String(relPath || "").replaceAll("\\", "/").split("/").filter(Boolean);
   if (!segments.length) return false;
   const base = segments[segments.length - 1];

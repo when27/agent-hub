@@ -12,6 +12,7 @@ test("MCP ask_* responses preserve approval gate reason codes for foreground and
   const state = join(base, "state");
   const work = join(base, "work");
   mkdirSync(work, { recursive: true });
+  mkdirSync(state); // there from the start, so that the hub sees when it is deleted
   const configPath = join(base, "config.json");
   writeFileSync(configPath, JSON.stringify({
     maxInFlight: 3,

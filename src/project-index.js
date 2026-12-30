@@ -3188,6 +3188,13 @@ class ProjectIndexManager extends IndexContextBase {
     return result;
   }
 
+  /** Calls `use` with the files, texts and graph of the active project (testing/project.js) and returns what it returns. */
+  async withProject(use) {
+    let result;
+    await this.advanced("project_view", { use: async view => { result = await use(view); return ""; } });
+    return result;
+  }
+
   /**
    * Reopen an index that already exists for the startup folder, so a new connection can search
    * without activating first. Never creates an index or rebuilds one that belongs to another folder.

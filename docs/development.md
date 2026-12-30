@@ -285,6 +285,8 @@ This table maps paths in the repository to what they hold.
 | `src/symbol-map.js` | What the lookup tools share: `path:line` addresses, declaration labels, and the `path`, `skip_tests` and `kind` filters |
 | `src/text-search.js`, `src/file-outline.js`, `src/symbol-context.js` | The `text_search`, `file_outline` and `symbol_context` tools |
 | `src/changed-symbols.js`, `src/safe-git.js` | The `changed_symbols` tool, and git reads that run nothing a repository configures |
+| `src/testing/` | [`affected_tests`, `run_tests` and `replay_failure`](testing-tools.md): choosing tests (`select.js`), the rules (`service.js`), running (`run.js`), stored plans and runs (`store.js`), noticing changed files (`snapshot.js`), and one folder per test runner (`node/`, `cargo/`) |
+| `src/supervised-process.js` | Running a project's own command with a time limit, without your keys, and stopping everything it started. Shared by the testing tools and runs of parts |
 | `src/change-watcher.js` | Windows file watcher that lets searches skip rescans |
 | `src/search-store.js`, `src/advanced-search.js`, `src/hnsw.js`, `src/local-lsp.js` | BM25 store, indexed search tools, approximate vector search and the local TypeScript service |
 | `src/native-files.js`, `src/native-search.js` | Names and places of the native files; loading the search addon, or nothing when it is missing, broken or of another version. See [Native files](#native-files) |

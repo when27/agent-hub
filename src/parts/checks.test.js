@@ -5,7 +5,8 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { isAlive } from "../locks.js";
 import { loadNativeSearch } from "../native-search.js";
-import { commandEnvironment, commandsOfRun, runCommand } from "./checks.js";
+import { commandEnvironment } from "../supervised-process.js";
+import { commandsOfRun, runCommand } from "./checks.js";
 
 let base;
 before(() => { base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "parts checks "))); });

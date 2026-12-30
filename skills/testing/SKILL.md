@@ -8,7 +8,7 @@ Test the change, not the whole repository. A good test fails when the behavior b
   - Tracked edits: `git diff --stat HEAD`, then `git diff HEAD -- <paths>`. Untracked: `git ls-files --others --exclude-standard`.
   - Committed work on a branch: `git diff <base>...HEAD`. With working-tree edits: `git diff <base>`.
 - Keep git read-only: add `--no-ext-diff --no-textconv`; no hooks, filters, checkout, stash or apply. Hub code reads git through `src/safe-git.js`.
-- In Agent Hub, `changed_symbols {"base":"HEAD"}` lists changed declarations with callers. Search test files for those names; `symbol_context` shows a test count.
+- In Agent Hub, `changed_symbols {"base":"HEAD"}` lists changed declarations with callers. Search test files for those names; `symbol_context` shows a test count. On a full connection `affected_tests {}` lists the Node.js and Cargo tests that reach the change, each with its reason; helpers use the search tools instead.
 - Widen only when a changed caller, a shared contract or the request requires it.
 
 ## Decide what to test
@@ -90,7 +90,7 @@ Use what the project already has. A seeded loop in plain test code is often enou
 
 ## Run in layers
 
-1. The smallest test file covering the change, with the repository's own runner. For Node: `node --test <file>`; if a Windows sandbox blocks child processes: `node --test --test-isolation=none <file>`.
+1. The smallest test file covering the change, with the repository's own runner, or the plan of `affected_tests` through `run_tests`, which counts only complete runs as `passed`. A plan with `gaps` leaves something untested: say so. For Node: `node --test <file>`; if a Windows sandbox blocks child processes: `node --test --test-isolation=none <file>`.
 2. Then the directly affected modules, type check, linter or an integration test for the changed path.
 3. The full suite when the user asks, the change is cross-cutting, or repository rules require it.
 

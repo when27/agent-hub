@@ -1,6 +1,6 @@
 // How often each tool and skill of the hub is used, for the leader boards of Harness Hub. It keeps the hub's own names of
 // them, counts and dates, and never what was asked or answered. A count that can't be written must not disturb a call.
-import { lstatSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { HUB_ROOT } from "../config.js";
 import { isPlainObject, retryWhileBusy, writeJsonFile } from "../harness-hub/protocol.js";
@@ -92,9 +92,11 @@ export function createUseCounter({ stateDir, isHelper = false, now = Date.now, f
   let waiting = noCounts();
   let timer = null;
   let writing = Promise.resolve();
+  let hadFolder = false;
 
   async function write() {
     if (waiting.since === 0) return;
+    if (hadFolder && !existsSync(stateDir)) return; // deleted since, by an uninstall or a finished test: it must not come back
     const taken = waiting;
     waiting = noCounts();
     try {
@@ -121,6 +123,7 @@ export function createUseCounter({ stateDir, isHelper = false, now = Date.now, f
 
   function count(kind, names) {
     if (isOff || names.length === 0) return;
+    hadFolder ||= existsSync(stateDir);
     const last = now();
     const use = { chats: isHelper ? 0 : 1, helpers: isHelper ? 1 : 0, last, days: { [dayOf(last)]: 1 } };
     waiting.since ||= last;

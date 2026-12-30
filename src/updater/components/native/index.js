@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   hubVersion,
   nativeSearchFilename,
@@ -71,8 +71,17 @@ export function plan(ctx) {
   }
   if (bundle === null) {
     const version = hubVersion(hubRoot);
+    const others = version ? staleNativeFolders(hubRoot, version).map((folder) => basename(folder)).filter((name) => !name.startsWith(".")) : [];
     if (version && isRealDirectory(join(hubRoot, "native", version))) {
       ctx.report("native", "Native files built on this computer are in use", "info");
+    } else if (others.length) {
+      // A checkout after a version change: everything still works, only slower and in the browser, so nobody would notice.
+      ctx.report(
+        "native",
+        `The native files here were built for ${others.join(" and ")}, but this copy is ${version}. JavaScript search and the ` +
+          "browser window are used until you run: npm run build:native -- --install",
+        "warning",
+      );
     } else {
       ctx.report(
         "native",

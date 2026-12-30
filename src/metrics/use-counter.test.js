@@ -374,6 +374,22 @@ test("a folder that cannot be written keeps the counts and writes them when it c
   await counter.flush();
 });
 
+test("the first count makes the state folder, and one that was deleted later does not come back", async (t) => {
+  const stateDir = join(tempDir(t), "state");
+  const counter = createUseCounter({ stateDir, flushMs: 60_000 });
+  counter.countTool("find_files");
+  await counter.flush();
+  assert.equal(readUses(stateDir).tools.find_files.total, 1);
+
+  counter.countTool("find_files");
+  rmSync(stateDir, { recursive: true });
+  await counter.flush();
+  assert.equal(existsSync(stateDir), false);
+  mkdirSync(stateDir);
+  await counter.flush();
+  assert.equal(readUses(stateDir).tools.find_files.total, 1, "the count waited for the folder");
+});
+
 test("in a test run without a state folder nothing is counted into the checkout", async (t) => {
   const saved = process.env.AGENT_HUB_STATE_DIR;
   const file = join(HUB_ROOT, "local", "use-counts.json");

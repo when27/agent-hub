@@ -169,6 +169,7 @@ test("a fresh project over the threshold pauses before creating a database and M
   const state = path.join(base, "state");
   const limits = { LARGE_PROJECT_FILE_THRESHOLD: 2 };
   writeManyFiles(project, 3);
+  fs.mkdirSync(state); // there from the start, so that the hub sees when it is deleted
   const dbPath = indexDatabasePath(project, { stateBase: state });
 
   const manager = createProjectIndex({ root: project, stateBase: state, limits, staleMs: 60000, now: () => 1000 });

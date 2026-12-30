@@ -736,16 +736,20 @@ async function runGraphTool(context, tool, args) {
       readLines,
     });
   }
+  const buildGraphWith = liveFiles => {
+    const stored = new Set(allowedPaths.filter(relPath => !liveFiles.has(relPath)));
+    const live = [...liveFiles].filter(([, parsed]) => parsed).map(([relPath, parsed]) => ({ path: relPath, ...parsed }));
+    return buildGraph([...loadGraphFiles(db, stored), ...live]);
+  };
+  if (tool === "project_view") { // not a tool of its own: ProjectIndexManager.withProject asks for it
+    const { projectView } = await import("./testing/project.js");
+    return args.use(projectView({ ...context, getGraph, buildGraphWith }, getAst));
+  }
   if (tool === "changed_symbols") {
     const [{ runChangedSymbols }, { AstIndex }] = await Promise.all([
       import("./changed-symbols.js"),
       import("./ast-index.js"),
     ]);
-    const buildGraphWith = liveFiles => {
-      const stored = new Set(allowedPaths.filter(relPath => !liveFiles.has(relPath)));
-      const live = [...liveFiles].filter(([, parsed]) => parsed).map(([relPath, parsed]) => ({ path: relPath, ...parsed }));
-      return buildGraph([...loadGraphFiles(db, stored), ...live]);
-    };
     return runChangedSymbols({ ...context, getGraph, buildGraphWith }, args, { getAst, AstIndex });
   }
   return queryGraphOnGraph(getGraph(), tool, args, readLines);

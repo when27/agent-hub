@@ -65,6 +65,7 @@ import { createNotifier } from "./connections/notify.js";
 import { pluginRoles } from "./plugins/extensions.js";
 import { skillNames } from "./skill-server.js";
 import { PARTS_ACTIONS, PARTS_DESCRIPTION, READ_ONLY_PARTS_ACTIONS, createPartsActions, partsFields } from "./parts/tools.js";
+import { registerTestingTools } from "./testing/tools.js";
 import { announcedQueue } from "./work-queue/announce.js";
 import { workTool } from "./work-queue/mcp.js";
 import { createWorkQueue } from "./work-queue/store.js";
@@ -179,6 +180,7 @@ function presetRoleSettings(settings) {
 export function registerAgentTools(server, {
   config: providedConfig,
   stateDir: providedStateDir,
+  workspace,
   listOnly = false,
 } = {}) {
   const config = providedConfig ?? loadConfig();
@@ -575,7 +577,7 @@ export function registerAgentTools(server, {
     {
       title: "Wait for or manage background hub jobs",
       description:
-        "Long-poll, inspect status, or cancel backgrounded or auto-yielded ask_* and ask_panel jobs in this connection. " +
+        "Long-poll, inspect status, or cancel backgrounded or auto-yielded ask_*, ask_panel and test jobs in this connection. " +
         "Returns immediately when matching jobs finish (up to wait_sec). Waiting on a single finished job returns its output directly.",
       inputSchema: {
         job_ids: z.array(z.string().min(1)).optional().describe("Specific job IDs to target. Omit to target all running or unretrieved jobs."),
@@ -610,6 +612,13 @@ export function registerAgentTools(server, {
       }
     },
   );
+
+  if (workspace || listOnly) {
+    registerTestingTools(server, {
+      stateDir, config, isReadOnly: inheritedReadOnly, jobRegistry, defaultYieldSec, maxYieldSec: maxRpcSec, maxTimeoutSec: MAX_TIMEOUT_SEC,
+      withProject: (use) => workspace.manager.withProject(use),
+    });
+  }
 
   // Operation presets and High single-branch multi-model DevOps pipeline controller (depth 0 only).
   if (depth === 0) {

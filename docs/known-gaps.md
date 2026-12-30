@@ -105,6 +105,16 @@ Automatic checks cover all of this, but no person has used it yet.
   `.exe` in an archive is often among them. Of RAR archives, only files stored without compression can be read. Unreal, Unity and other game formats show headers, tables and names, not the objects in
   them, and were tested mostly with small files built for the tests.
 
+## Testing a change
+
+- The [testing tools](testing-tools.md) know Node's own test runner with `.js`, `.mjs` and `.cjs` files, and Cargo. Vitest, Jest,
+  TypeScript tests, pytest and others aren't supported yet.
+- A script that loads files by listing a folder is linked to them only when it names that folder itself. When the folder comes from
+  another file or from settings, or holds more than 100 files, a change in it can miss a test.
+- A replay repeats the whole test file or Cargo package, not a single test.
+- A Cargo package that is used by path but isn't listed as a member of the workspace counts as a workspace of its own.
+- On macOS and Linux only the automatic checks ran.
+
 ## Harness Hub and the manager
 
 - Apps that still run an older hub don't show their chats and calls until you restart them. Calls from Antigravity, and from any

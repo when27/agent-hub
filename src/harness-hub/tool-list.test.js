@@ -64,6 +64,7 @@ test("listHubTools builds ordered groups with exact titles, clipped text and sch
   assert.deepEqual(readdirSync(stateDir, { recursive: true }).sort(), beforeFiles, "listing writes nothing");
   assert.deepEqual(list.groups.map((group) => [group.id, group.title]), [
     ["search", "Search and read"],
+    ["tests", "Tests"],
     ["skills", "Skills"],
     ["helpers", "Helpers and panels"],
     ["plans", "Presets and pipeline"],
@@ -92,6 +93,10 @@ test("listHubTools builds ordered groups with exact titles, clipped text and sch
   assert.deepEqual(skills.map((tool) => tool.name), ["get_skills"]);
   assert.equal(skills[0].title, "Read shared skills");
   assert.ok(skills[0].params.some((param) => param.name === "names" && param.isRequired === false));
+
+  const tests = list.groups.find((group) => group.id === "tests").tools;
+  assert.deepEqual(tests.map((tool) => tool.name), ["affected_tests", "replay_failure", "run_tests"]);
+  assert.equal(tests[1].params.find((param) => param.name === "replay_id").isRequired, true);
 
   const helpers = list.groups.find((group) => group.id === "helpers").tools;
   assert.deepEqual(helpers.map((tool) => tool.name), [

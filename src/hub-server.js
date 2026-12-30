@@ -118,7 +118,7 @@ export async function createHubServer({
     if (!register) {
       ({ registerAgentTools: register } = await import("./agent-tools.js"));
     }
-    register(server, { config: config ?? undefined, stateDir });
+    register(server, { config: config ?? undefined, stateDir, workspace });
   }
   const previousOnClose = server.server.onclose;
   server.server.onclose = () => {

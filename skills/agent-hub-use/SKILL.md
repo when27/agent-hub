@@ -58,6 +58,7 @@
 - Search in this order: `hybrid_search` for an idea, `text_search` for an exact string or regex, `find_files` for a path. Then read with `symbol_context`, `file_outline` or `get_symbol_source` instead of opening whole files. Helpers may have only some of these tools.
 - Any printed location, such as `src/a.js:10-24`, works as `symbol` in the next tool; a comment above a declaration resolves to it. `file_outline` and `find_dependencies` also take a location in `path`. Narrow with `path`, `kind` and `skip_tests`.
 - Before editing, check `find_callers` and `impact_analysis`. After editing, run `changed_symbols` to see what changed and who still uses something you removed.
+- Then test the change: `affected_tests {}`, and `run_tests` with its `plan_id` (Node.js `node --test` files and Cargo packages). After any further edit the plan is stale, so ask for a new one. After a fix, `replay_failure` with `mode: "current"` says whether the failure is still the same. Only `passed` is a pass; read `gaps` and `farther_tests` before you call a change tested, and still run the full suite where the project asks for it.
 - A `?` marks a call matched by name only, so check it. If a note says files differ from the index, read those files directly. Files whose names suggest credentials are left out of every search.
 - Activate an indexed project with `project_index` without asking. Ask the user before indexing a new project, and set `allow_large` only after they approve going over 10,000 files.
 

@@ -70,6 +70,7 @@ Gemini reader (`ask_gemini`), which uses a Gemini API key and has a monthly spen
 
 - Agents look up files, functions, callers and meanings in an index on your computer instead of reading whole files. One call
   shows a function with everything that calls it, or what your last edit changed and who still uses it.
+- After an edit, they can find and run [just the tests that belong to it](docs/testing-tools.md), for Node.js and Rust projects.
 - They can also look [inside other files](docs/file-parsers.md): PDFs, Office documents, archives, databases and game files.
 
 **Make it your own**
@@ -208,6 +209,7 @@ For a source checkout, see [Removing a checkout](docs/development.md#removing-a-
 | [Several projects and other computers](docs/projects-and-remotes.md) | Settings per project, and hubs on other computers |
 | [History, replay and undo](docs/history.md) | Keeping helper calls and putting files back |
 | [Plugins](docs/plugins.md) | Your own skills, roles, file formats and presets |
+| [Testing a change](docs/testing-tools.md) | Finding, running and repeating the tests that belong to a change |
 | [Looking inside other files](docs/file-parsers.md) | Which files can be read, and how to add a format |
 | [Reverse Engineer Anything (REA)](docs/rea.md) | Optional binary and file inspection in Harness Hub, the manager and the terminal, with credits |
 | [Prompt safety](docs/prompt-safety.md) | What the hub puts into prompts and how it keeps text from posing as orders |

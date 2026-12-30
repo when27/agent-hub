@@ -115,6 +115,7 @@ export function workspaceLookupGuide({ management = false, tools } = {}) {
     "- Read: file_outline (file declarations), symbol_context (source + callees + callers + test count), get_symbol_source (<=10 symbols/addresses or signature_only), inspect_file (archives, databases, documents, game files; no index needed).",
     "- Before editing: find_callers, find_references, impact_analysis (opt skip_tests), find_dependencies, lsp_lookup (TS/JS when features.lsp is on).",
     "- After editing: changed_symbols (changed/removed declarations and callers vs git base).",
+    ...(management ? ["- Then test: affected_tests (which Node.js and Cargo tests the change needs, and why), run_tests with its plan_id, replay_failure to check a fix."] : []),
     management
       ? 'Manage index: project_index {"action":"activate","path":"<project folder>"} (status|list|refresh|deactivate; opt embeddings:true, features). Activate an indexed project without asking; ask before indexing a new one. Use "." only if the startup folder itself is the project. After compaction, run status if unsure which project is active.'
       : "Helper scope: all 16 lookup tools above are read-only and scoped to your assigned folder (indexed tools need an existing index; otherwise use find_files, find_symbol and normal reads).",

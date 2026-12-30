@@ -111,6 +111,16 @@ test("native component reports disabled, missing, local and unsupported states",
     );
     assert.equal(reports[0].status, "info");
   }
+  fs.mkdirSync(join(root, "native", "0.9.0"), { recursive: true });
+  fs.writeFileSync(join(root, "native", "0.9.0", "bundle.json"), "{}");
+  fs.mkdirSync(join(root, "native", ".old-1234"));
+  {
+    const { ctx, reports, tasks } = makeContext(root);
+    plan(ctx);
+    assert.equal(tasks.length, 0);
+    assert.equal(reports[0].status, "warning");
+    assert.match(reports[0].message, /^The native files here were built for 0\.9\.0, but this copy is 1\.0\.0\. .*npm run build:native -- --install$/);
+  }
   fs.mkdirSync(join(root, "native", "1.0.0"), { recursive: true });
   {
     const { ctx, reports, tasks } = makeContext(root);

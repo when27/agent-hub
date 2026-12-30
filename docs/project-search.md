@@ -164,6 +164,8 @@ connections.
 3. Before editing: check `find_callers` and `impact_analysis` (with `skip_tests: true` to focus on production
    callers).
 4. After editing: run `changed_symbols` to review changed/removed declarations and any remaining callers.
+5. Then test: `affected_tests` finds the tests that reach your change, and `run_tests` runs them. See
+   [Testing a change](testing-tools.md).
 
 Here is a worked example, where the output of `hybrid_search` goes straight into `symbol_context`:
 

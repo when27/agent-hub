@@ -3,11 +3,13 @@
 
 const GROUPS = Object.freeze([
   { id: "search", title: "Search and read" },
+  { id: "tests", title: "Tests" },
   { id: "skills", title: "Skills" },
   { id: "helpers", title: "Helpers and panels" },
   { id: "plans", title: "Presets and pipeline" },
   { id: "connections", title: "Your connections" },
 ]);
+const TEST_TOOLS = new Set(["affected_tests", "run_tests", "replay_failure"]);
 const HELPER_TOOLS = new Set(["list_agents", "list_models", "wait_jobs", "delegate_search"]);
 const DESCRIPTION_MAX = 1500;
 const PARAM_DESCRIPTION_MAX = 300;
@@ -24,6 +26,7 @@ function readableTitle(name) {
 function groupOf(name) {
   if (name === "get_skills") return "skills";
   if (name === "pipeline") return "plans";
+  if (TEST_TOOLS.has(name)) return "tests";
   return name.startsWith("ask_") || HELPER_TOOLS.has(name) ? "helpers" : "connections";
 }
 

@@ -2,6 +2,27 @@
 
 What's new in each version of Agent Hub, newest first.
 
+## Unreleased
+
+Your agents can now find the tests that belong to a change, run just those, and repeat a failure after a fix.
+
+### Added
+
+- [Three tools for testing a change](docs/testing-tools.md), for Node's own test runner and for Cargo. `affected_tests` lists the
+  tests that reach your changed files and says why, `run_tests` runs them, and `replay_failure` repeats one failure and tells you
+  whether it is still the same. In Agent Hub itself, the default choice usually takes about 2% of the full suite's time,
+  and it finds a test for 99.6% of the functions that any test runs. Helpers don't get these tools.
+
+### Changed
+
+- In a developer checkout, `doctor` and the manager now warn you when the native files belong to another version, and name the
+  command that builds new ones. Before, a new version number quietly switched you to the slower search and the browser window.
+
+### Fixed
+
+- When you delete the hub's folder while an agent still uses the hub, the folder stays gone. Before, it came back with a single
+  file in it, the counts of how often each tool was used.
+
 ## 1.1.1 (2026-12-30)
 
 This release fixes Harness Hub's in-app updater and shows live progress while an update runs. Background agent app updates no
