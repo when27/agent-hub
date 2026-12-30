@@ -23,7 +23,7 @@ import { appWindowProgram, openManager } from "../src/updater/app.js";
 import { createUpdateStarter } from "../src/updater/app-use.js";
 import { describeAutoUpdate, updateClientNow } from "../src/updater/auto-update.js";
 import { managerHome } from "../src/updater/platform.js";
-import { checkGitHubRelease, runUpdateSubprocess } from "../src/updater/release-check.js";
+import { checkGitHubRelease, classifyUpdateEvents, runUpdateSubprocess } from "../src/updater/release-check.js";
 import { activeServers } from "../src/updater/runtime.js";
 import { startDueReaUpdate } from "../src/rea/index.js";
 
@@ -737,10 +737,17 @@ async function spawnReplacementWindow() {
   return true;
 }
 
-async function performUpdateAndRestart() {
+async function performUpdateAndRestart(onProgress) {
   if (testContext) return { ok: false, error: "Updates are disabled during tests." };
-  const result = await runUpdateSubprocess({ hubRoot: HUB_ROOT });
+  const result = await runUpdateSubprocess({ hubRoot: HUB_ROOT, onProgress });
   if (!result.ok) return { ok: false, error: result.error || "Update failed." };
+  const classified = classifyUpdateEvents(result.events);
+  if (classified.outcome === "warning") return { ok: false, error: classified.error };
+  if (classified.outcome === "current") {
+    try { await hubWindow?.refreshUpdate?.(); } catch { /* ignore */ }
+    return { ok: true, restarting: false };
+  }
+  onProgress?.({ stage: "Restarting Harness Hub…", percent: 98 });
   const restarted = await spawnReplacementWindow();
   if (!restarted) {
     return {
@@ -816,7 +823,7 @@ try {
     checkUpdate: testContext ? undefined : () => checkGitHubRelease({ hubRoot: HUB_ROOT }),
     checkUpdateOnLaunch: !testContext,
     onRestart: () => spawnReplacementWindow(),
-    onUpdate: () => performUpdateAndRestart(),
+    onUpdate: performUpdateAndRestart,
     onClientUpdate: testContext ? undefined : async (clientId) => {
       const result = await updateClientNow(clientId);
       hubWindow.setAgentApps(describeAutoUpdate(managerHome()));

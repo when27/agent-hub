@@ -132,17 +132,24 @@ export function plan(ctx) {
           bundle.version +
           "/" +
           bundle.file;
+        ctx.progress?.("Downloading native files…", 74);
         bytes = await downloadVerified({
           url,
           sha256: bundle.sha256,
           maxBytes: bundle.size,
           fetch: ctx.fetch ?? globalThis.fetch,
           label: "native bundle",
+          onProgress: ({ loaded, total }) => {
+            const denom = total || bundle.size;
+            const ratio = denom > 0 ? Math.min(1, loaded / denom) : 0;
+            ctx.progress?.("Downloading native files…", 74 + Math.round(ratio * 18));
+          },
         });
         // The pin is the exact size, while the download only checks that it is not larger.
         if (bytes.length !== bundle.size)
           throw new Error("The native bundle does not match its pinned size.");
       }
+      ctx.progress?.("Installing native files…", 94);
       const result = await installNativeBundle({
         hubRoot,
         version: bundle.version,

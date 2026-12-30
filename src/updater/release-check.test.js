@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +10,7 @@ import {
   RELEASES_PAGE,
 } from "./source.js";
 import {
+  classifyUpdateEvents,
   checkGitHubRelease,
   runUpdateSubprocess,
 } from "./release-check.js";
@@ -392,4 +394,166 @@ test("runUpdateSubprocess: malformed output and synchronous throws return the ge
     },
   });
   assert.deepEqual(second, { ok: false, error: UPDATE_FAILED });
+});
+
+test("classifyUpdateEvents requires a positively confirmed applied update", () => {
+  const cases = [
+    ["packaged update", [{ id: "source", status: "info", message: "Updated to Agent Hub 1.2.0 successfully." }], "updated"],
+    ["git fast-forward", [{ id: "source", status: "info", message: "Fast-forward 11111111 → 22222222" }], "updated"],
+    ["up to date", [{ id: "source", status: "info", message: "Up to date" }], "current"],
+    ["no published release", [{ id: "source", status: "info", message: "No published release yet" }], "current"],
+    ["source warning", [{ id: "source", status: "warning", message: "Cannot reach GitHub." }], "warning"],
+    ["manager warning", [{ id: "manager", status: "warning", message: "Recovered interrupted transaction" }], "warning"],
+    ["error status", [{ id: "source", status: "error", message: "Update failed." }], "warning"],
+  ];
+  for (const [name, events, outcome] of cases) {
+    const result = classifyUpdateEvents(events);
+    assert.equal(result.outcome, outcome, name);
+    if (outcome === "warning") assert.equal(typeof result.error, "string", name);
+  }
+  for (const events of [
+    [],
+    undefined,
+    null,
+    "not an array",
+    [{}],
+    [{ id: "source", status: "available", message: "Update available" }],
+    [{ id: "source", status: "info", message: "Something else happened" }],
+  ]) {
+    const result = classifyUpdateEvents(events);
+    assert.equal(result.outcome, "warning", JSON.stringify(events));
+    assert.equal(result.error, "Update did not install a new version.", JSON.stringify(events));
+  }
+});
+
+function fakeUpdateChild() {
+  const child = new EventEmitter();
+  const stdin = new EventEmitter();
+  const stdout = new EventEmitter();
+  const stderr = new EventEmitter();
+  const inputs = [];
+  stdin.end = (data) => { inputs.push(data); };
+  child.stdin = stdin;
+  child.stdout = stdout;
+  child.stderr = stderr;
+  const kills = [];
+  child.kill = (...args) => { kills.push(args); return true; };
+  const write = (stream, chunk) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (buf.length) stream.emit("data", buf);
+  };
+  return {
+    child, stdin, stdout, stderr, inputs, kills, write,
+    close: (code = 0) => child.emit("close", code),
+  };
+}
+
+test("runUpdateSubprocess: streaming progress decodes a split multibyte character", async () => {
+  const fake = fakeUpdateChild();
+  const progress = [];
+  const run = runUpdateSubprocess({
+    nodeCommand: "fake-node",
+    hubRoot: "C:\\fake-root",
+    spawnImpl: () => fake.child,
+    onProgress: (item) => progress.push(item),
+  });
+  assert.equal(fake.inputs.length, 1);
+  assert.deepEqual(JSON.parse(fake.inputs[0]), { action: "update", reportProgress: true });
+  const line = `AGENT_HUB_PROGRESS ${JSON.stringify({ stage: "Downloading Agent Hub 1.2.0…", percent: 42.4 })}\n`;
+  const bytes = Buffer.from(line, "utf8");
+  const splitAt = bytes.indexOf(Buffer.from("…", "utf8")) + 1;
+  assert.ok(splitAt > 0);
+  fake.write(fake.stderr, bytes.subarray(0, splitAt));
+  fake.write(fake.stderr, bytes.subarray(splitAt));
+  fake.write(fake.stdout, "[]");
+  fake.close(0);
+  assert.deepEqual(await run, { ok: true, events: [] });
+  assert.deepEqual(progress, [{ stage: "Downloading Agent Hub 1.2.0…", percent: 42 }]);
+  assert.equal(JSON.stringify(progress).includes("\uFFFD"), false);
+});
+
+test("runUpdateSubprocess: malformed and oversized progress lines are ignored", async () => {
+  const fake = fakeUpdateChild();
+  const progress = [];
+  const run = runUpdateSubprocess({
+    spawnImpl: () => fake.child,
+    onProgress: (item) => progress.push(item),
+  });
+  const stage = (text, percent) => `AGENT_HUB_PROGRESS ${JSON.stringify({ stage: text, percent })}\n`;
+  fake.write(
+    fake.stderr,
+    `${stage("Checking release…", 8)}AGENT_HUB_PROGRESS {not json}\n`
+      + `AGENT_HUB_PROGRESS {"stage":5,"percent":50}\n`
+      + `AGENT_HUB_PROGRESS {"stage":"   ","percent":50}\n`
+      + `not a progress line\n${"x".repeat(9000)}`,
+  );
+  fake.write(fake.stderr, `\n${stage("Installing…", 58)}`);
+  fake.write(fake.stdout, "[]");
+  fake.close(0);
+  assert.deepEqual(await run, { ok: true, events: [] });
+  assert.deepEqual(progress, [
+    { stage: "Checking release…", percent: 8 },
+    { stage: "Installing…", percent: 58 },
+  ]);
+});
+
+test("runUpdateSubprocess: nonzero exit and oversized stdout fail", async () => {
+  const failed = fakeUpdateChild();
+  const failedRun = runUpdateSubprocess({ spawnImpl: () => failed.child });
+  failed.write(failed.stdout, "[]");
+  failed.close(2);
+  assert.deepEqual(await failedRun, { ok: false, error: UPDATE_FAILED });
+
+  const huge = fakeUpdateChild();
+  const hugeRun = runUpdateSubprocess({ spawnImpl: () => huge.child });
+  huge.write(huge.stdout, Buffer.alloc(2 * 1024 * 1024, 0x78));
+  huge.write(huge.stdout, Buffer.alloc(2 * 1024 * 1024 + 1, 0x78));
+  huge.close(0);
+  assert.deepEqual(await hugeRun, { ok: false, error: UPDATE_FAILED });
+});
+
+test("runUpdateSubprocess: timeout kills the child, waits for close, and ignores late progress", async (t) => {
+  const guard = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(guard));
+  const fake = fakeUpdateChild();
+  const progress = [];
+  const kills = [];
+  let killSeenResolve;
+  const killSeen = new Promise((resolve) => { killSeenResolve = resolve; });
+  fake.child.kill = (...args) => { kills.push(args); killSeenResolve(); return true; };
+  const run = runUpdateSubprocess({
+    spawnImpl: () => fake.child,
+    onProgress: (item) => progress.push(item),
+    timeoutMs: 25,
+    killGraceMs: 50,
+  });
+  await killSeen;
+  assert.deepEqual(kills, [[]]);
+  fake.write(fake.stderr, `AGENT_HUB_PROGRESS ${JSON.stringify({ stage: "Late progress", percent: 99 })}\n`);
+  let settled = false;
+  run.then(() => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false, "waits for child close after kill");
+  fake.close(0);
+  assert.deepEqual(await run, { ok: false, error: UPDATE_FAILED });
+  assert.deepEqual(progress, []);
+});
+
+test("runUpdateSubprocess: timeout resolves after the kill grace when no close arrives", async (t) => {
+  const guard = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(guard));
+  const fake = fakeUpdateChild();
+  const progress = [];
+  const kills = [];
+  fake.child.kill = (...args) => { kills.push(args); return true; };
+  const result = await runUpdateSubprocess({
+    spawnImpl: () => fake.child,
+    onProgress: (item) => progress.push(item),
+    timeoutMs: 15,
+    killGraceMs: 15,
+  });
+  assert.deepEqual(result, { ok: false, error: UPDATE_FAILED });
+  assert.ok(kills.length >= 1);
+  assert.deepEqual(kills[0], []);
+  assert.deepEqual(progress, []);
 });

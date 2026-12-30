@@ -3,7 +3,8 @@
 use hub_protocol::{
     CallChange, EndRecord, EndStatus, HubSettings, InfoPatch, ItemKind, ItemOp, ItemState,
     ProcessRecord, ProcessSource, ProcessState, ProcessStatus, Review, ReviewState, Role,
-    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateStatus, harness_label,
+    SessionRecord, SessionStatus, ShowMode, StreamMessage, UpdateProgress, UpdateStatus,
+    harness_label,
 };
 use serde::Serialize;
 use std::cmp::Ordering;
@@ -253,6 +254,7 @@ pub struct HubState {
     pub can_pin: bool,
     pub closed: bool,
     pub update: Option<UpdateStatus>,
+    pub update_progress: Option<UpdateProgress>,
     pub agent_apps: String,
     pub settings: HubSettings,
     /// Latest settings revision the server reported (`settingsRev`), when it sends one.
@@ -282,6 +284,7 @@ impl HubState {
                 if let Some(update) = hello.update {
                     self.update = update;
                 }
+                self.update_progress = hello.update_progress;
                 // Always adopt it: a server restart can reset its revision counter to zero.
                 self.settings_rev = hello.settings_rev;
                 let _ = self.settings.merge(&hello.settings);
@@ -393,6 +396,14 @@ impl HubState {
             StreamMessage::Update(next) => {
                 let changed = self.update != next;
                 self.update = next;
+                Applied {
+                    changed,
+                    kind: AppliedKind::Update,
+                }
+            }
+            StreamMessage::UpdateProgress(next) => {
+                let changed = self.update_progress != next;
+                self.update_progress = next;
                 Applied {
                     changed,
                     kind: AppliedKind::Update,

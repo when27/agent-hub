@@ -418,6 +418,8 @@ impl Window {
         };
         let state = self.app.state.visible();
         let update = state.update.as_ref().filter(|update| update.available);
+        let update_progress = self.app.active_update_progress();
+        let update_disabled = self.app.busy().is_some();
         let sidebar = Sidebar {
             teams,
             programs: self.app.view.programs(),
@@ -425,6 +427,8 @@ impl Window {
             view: self.app.page,
             selected: self.app.view.selected(),
             update: update.and_then(|update| update.latest_version.as_deref()),
+            update_progress,
+            update_disabled,
         };
         egui::Panel::left(("new_look_sidebar", mode == Mode::Icons))
             .exact_size(width)

@@ -2,7 +2,7 @@
 // keeps unchanged elements in place, because render() can be called many times a second.
 import { List, makeButton } from "./controls.js";
 import { settingSections, updateRows, UPDATES_TITLE } from "./settings-model.js";
-import { byId, make, makeIcon } from "./sidebar.js";
+import { applyUpdateProgress, byId, make, makeIcon, makeUpdateProgress, progressLabel } from "./sidebar.js";
 
 const STATUS_ICONS = Object.freeze({ working: "working", warning: "failed", done: "check" });
 
@@ -57,16 +57,16 @@ export class SettingsPage {
   render(facts = {}) {
     this.facts = facts;
     if (this.lists.some((list) => list.isInUse)) return; // catch up when the list is left
-    const { settings = {}, canPin = false, version = "", update = null, agentApps = "", busy = "" } = facts;
+    const { settings = {}, canPin = false, version = "", update = null, updateProgress = null, agentApps = "", busy = "" } = facts;
     const sections = settingSections(canPin);
     const updates = updateRows({ update, version, agentApps, busy });
     const values = sections.flatMap((section) => section.rows.map((row) => [row.key, settings[row.key] ?? null]));
-    const drawing = JSON.stringify([canPin, values, updates]);
+    const drawing = JSON.stringify([canPin, values, updates, updateProgress]);
     if (drawing === this.drawn) return;
     this.drawn = drawing;
     if (this.builtCanPin !== canPin) this.build(sections, updates, canPin);
     for (const section of sections) for (const row of section.rows) this.showRow(row, settings[row.key]);
-    this.showUpdates(updates);
+    this.showUpdates(updates, updateProgress);
   }
 
   build(sections, updates, canPin) {
@@ -154,6 +154,7 @@ export class SettingsPage {
       control,
       check: { button: checkButton, word: checkButton.querySelector("span") },
       update: null,
+      progress: null,
     };
 
     const appsRow = this.makeRow(updates.agentApps.label, updates.agentApps.hint);
@@ -177,24 +178,39 @@ export class SettingsPage {
     this.body.append(hubRow.el, appsRow.el, restartRow.el);
   }
 
-  showUpdates(updates) {
+  showUpdates(updates, updateProgress = null) {
     const { agentHub, agentApps, restart } = updates;
+    const liveStatus = updateProgress ? progressLabel(updateProgress) : agentHub.status;
     setText(this.hub.label, agentHub.label);
     setText(this.hub.hint, agentHub.hint);
-    setStatus(this.hub, agentHub.state, agentHub.status);
+    setStatus(this.hub, updateProgress ? "working" : agentHub.state, liveStatus);
     setButton(this.hub.check, agentHub.check);
-    if (agentHub.update) {
-      if (!this.hub.update) {
-        const button = makeButton("is-main", "update", agentHub.update.text);
-        button.addEventListener("click", () => this.onUpdate?.());
-        this.hub.update = { button, word: button.querySelector("span") };
+    if (updateProgress) {
+      if (this.hub.update && this.hub.control.contains(this.hub.update.button)) {
+        this.hub.update.button.remove();
       }
-      if (!this.hub.control.contains(this.hub.update.button)) {
-        this.hub.control.insertBefore(this.hub.update.button, this.hub.check.button);
+      if (!this.hub.progress) this.hub.progress = makeUpdateProgress();
+      if (!this.hub.control.contains(this.hub.progress.el)) {
+        this.hub.control.insertBefore(this.hub.progress.el, this.hub.check.button);
       }
-      setButton(this.hub.update, agentHub.update);
-    } else if (this.hub.update && this.hub.control.contains(this.hub.update.button)) {
-      this.hub.update.button.remove();
+      applyUpdateProgress(this.hub.progress, updateProgress);
+    } else {
+      if (this.hub.progress && this.hub.control.contains(this.hub.progress.el)) {
+        this.hub.progress.el.remove();
+      }
+      if (agentHub.update) {
+        if (!this.hub.update) {
+          const button = makeButton("is-main", "update", agentHub.update.text);
+          button.addEventListener("click", () => this.onUpdate?.());
+          this.hub.update = { button, word: button.querySelector("span") };
+        }
+        if (!this.hub.control.contains(this.hub.update.button)) {
+          this.hub.control.insertBefore(this.hub.update.button, this.hub.check.button);
+        }
+        setButton(this.hub.update, agentHub.update);
+      } else if (this.hub.update && this.hub.control.contains(this.hub.update.button)) {
+        this.hub.update.button.remove();
+      }
     }
     setText(this.apps.label, agentApps.label);
     setText(this.apps.hint, agentApps.hint);

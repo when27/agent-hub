@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import {
-  root, managerHome, notify, realHome, selectNodeCommand, isPrivateRuntime, loadReaModule, reaDryRunMessage,
+  runProgressSubprocess, root, managerHome, notify, realHome, selectNodeCommand, isPrivateRuntime, loadReaModule, reaDryRunMessage,
 } from "./platform.js";
-import { Transaction, lock, read, atomic } from "./transaction.js";
+import { Transaction, isLocked, lock, read, atomic } from "./transaction.js";
 import {
   updateSource, dependencies, dependencyHash, checkRelease, packageMarker, installedVersionMessage,
 } from "./source.js";
@@ -77,6 +76,15 @@ function context(options, events) {
     !fs.existsSync(saved)
   )
     report("node", "Configured runtime missing. Using current Node instead.", "warning");
+  const progress = (stage, percent = null) => {
+    if (typeof options.onProgress !== "function") return;
+    const text = typeof stage === "string" ? stage.trim().slice(0, 120) : "";
+    if (!text) return;
+    const pct = Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : null;
+    try {
+      options.onProgress({ stage: text, percent: pct });
+    } catch { /* progress reporting never breaks an update */ }
+  };
   return {
     ...options,
     home,
@@ -85,6 +93,7 @@ function context(options, events) {
     previous,
     state,
     report,
+    progress,
     root: options.root || root,
     env: options.env || process.env,
     stateBase: resolve(
@@ -189,7 +198,15 @@ export async function manage(options) {
     throw new Error("Use --profile headless or --profile desktop.");
   if (!options.component && Number(process.versions.node.split(".")[0]) < 24)
     throw new Error("The full manager requires Node.js 24 or newer.");
-  const release = isPreview(options) ? null : lock(managerHome(options.home));
+  // Background external CLI updates (clients) never touch the Agent Hub install or transaction
+  // journal, so they use their own lock and never block an Agent Hub self-update, while still
+  // staying out when a manager transaction is already running.
+  const dir = managerHome(options.home);
+  if (!isPreview(options) && options.action === "clients" && isLocked(dir, "manager.lock")) {
+    throw new Error("Another update is running.");
+  }
+  const lockFile = options.action === "clients" ? "clients.lock" : "manager.lock";
+  const release = isPreview(options) ? null : lock(dir, lockFile);
   try {
     return await runManager(options);
   } finally {
@@ -408,6 +425,7 @@ async function runManager(options) {
     await updateSource(ctx, tx);
     const packageEntry = tx.entries.find((e) => e.kind === "package");
     if (!ctx.component && !ctx.uninstall) {
+      ctx.progress("Checking packages…", 66);
       let ready;
       try {
         ready = dependencies(ctx, tx);
@@ -421,13 +439,28 @@ async function runManager(options) {
       }
     }
     if (packageEntry || tx.entries.some((e) => e.kind === "source")) {
+      ctx.progress("Updating integrations…", 72);
       // Re-enter the newly fetched engine with a clean module cache.
-      const child = spawnSync(process.execPath, [join(root, "src/updater/phase.js")], {
-        input: JSON.stringify({ id: tx.id, options }),
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 600000,
-      });
+      const phaseOptions = { ...options };
+      delete phaseOptions.onProgress;
+      delete phaseOptions.phaseTimeoutMs;
+      delete phaseOptions.phaseKillGraceMs;
+      const child = await runPhaseSubprocess(
+        join(root, "src/updater/phase.js"),
+        JSON.stringify({ id: tx.id, options: phaseOptions }),
+        ctx.progress,
+        {
+          timeoutMs: options.phaseTimeoutMs,
+          killGraceMs: options.phaseKillGraceMs,
+        },
+      );
+      if (child.timedOut && !child.exited) {
+        // Do not run rollback while the reconciliation child may still be writing the transaction.
+        started = false;
+        throw new Error(
+          "Update reconciliation timed out and is still stopping. Preserve the manager journal and run agent-hub repair once it finishes.",
+        );
+      }
       tx.load();
       if (child.status !== 0)
         throw new Error(
@@ -484,6 +517,22 @@ async function runManager(options) {
     throw error;
   }
 }
+function runPhaseSubprocess(
+  scriptPath,
+  stdinPayload,
+  onProgress,
+  { timeoutMs = 540_000, killGraceMs = 5_000 } = {},
+) {
+  return runProgressSubprocess({
+    args: [scriptPath],
+    stdinPayload,
+    timeoutMs,
+    killGraceMs,
+    forwardSignals: true,
+    onProgress: (progress) => onProgress(progress.stage, progress.percent),
+  });
+}
+
 export async function resumePhase({ id, options }) {
   const events = [];
   const ctx = context(options, events);

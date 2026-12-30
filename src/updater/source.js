@@ -187,6 +187,7 @@ export async function updateSource(ctx, tx) {
         : typeof marker.version === "string"
           ? marker.version
           : "";
+    ctx.progress?.("Checking release…", 8);
     const result = await checkRelease({ cwd: base, fetch: ctx.fetch });
     if (!result.available) {
       if (marker.status === "installing" && !ctx.preview)
@@ -209,12 +210,18 @@ export async function updateSource(ctx, tx) {
       throw new Error("The Agent Hub update must run from the installed app in your home folder.");
     assertBootstrapAvailable(base);
     ctx.report("source", `Downloading and verifying Agent Hub ${version}...`);
+    ctx.progress?.(`Downloading Agent Hub ${version}…`, 14);
     const download = await downloadReleasePayload({
       tag: result.latest,
       asset: result.asset,
       fetch: ctx.fetch,
       expectedVersion: version,
+      onProgress: ({ percent }) => {
+        const mapped = percent === null ? 25 : 14 + Math.round((percent / 100) * 40);
+        ctx.progress?.(`Downloading Agent Hub ${version}…`, mapped);
+      },
     });
+    ctx.progress?.(`Installing Agent Hub ${version}…`, 58);
     const applied = applyReleasePayload({
       appRoot: base,
       home: ctx.home,

@@ -63,6 +63,7 @@ export async function downloadVerified({
   maxBytes,
   fetch: fetchImpl = globalThis.fetch,
   label = "Agent Hub update",
+  onProgress,
 } = {}) {
   if (
     typeof url !== "string" ||
@@ -94,21 +95,38 @@ export async function downloadVerified({
   if (response.url && !/^https:\/\//i.test(response.url))
     throw new Error(`The ${label} was not downloaded over HTTPS. Nothing was changed.`);
   const lengthHeader = typeof response.headers?.get === "function" ? response.headers.get("content-length") : null;
+  const totalBytes = lengthHeader !== null && Number.isFinite(Number(lengthHeader)) && Number(lengthHeader) > 0
+    ? Number(lengthHeader)
+    : null;
   if (lengthHeader !== null && Number(lengthHeader) > maxBytes)
     throw new Error(`The ${label} package is unreasonably large. Nothing was changed.`);
   const chunks = [];
   let size = 0;
+  let lastProgressAt = 0;
+  let lastProgressPct = -1;
+  const notifyProgress = (force = false) => {
+    if (typeof onProgress !== "function") return;
+    const nowMs = Date.now();
+    const pct = totalBytes ? Math.min(100, Math.round((size / totalBytes) * 100)) : null;
+    if (!force && nowMs - lastProgressAt < 100 && (pct === null || pct - lastProgressPct < 2)) return;
+    lastProgressAt = nowMs;
+    if (pct !== null) lastProgressPct = pct;
+    try { onProgress({ loaded: size, total: totalBytes, percent: pct }); } catch { /* ignore */ }
+  };
+  notifyProgress(true);
   try {
     for await (const chunk of response.body) {
       size += chunk.byteLength;
       if (size > maxBytes) break;
       chunks.push(chunk);
+      notifyProgress(false);
     }
   } catch {
     throw new Error(`Cannot download the ${label}. Check the internet connection.`);
   }
   if (size === 0 || size > maxBytes)
     throw new Error(`The ${label} package is empty or unreasonably large. Nothing was changed.`);
+  notifyProgress(true);
   const bytes = Buffer.concat(chunks, size);
   if (hash(bytes) !== sha256)
     throw new Error(`The ${label} package failed its integrity check. Nothing was changed.`);
@@ -120,6 +138,7 @@ export async function downloadReleasePayload({
   asset,
   fetch: fetchImpl = globalThis.fetch,
   expectedVersion = releaseVersionFromTag(tag),
+  onProgress,
 } = {}) {
   const version = releaseVersionFromTag(tag);
   const url = releasePackageUrl(tag);
@@ -140,6 +159,7 @@ export async function downloadReleasePayload({
     maxBytes: MAX_PACKAGE_BYTES,
     fetch: fetchImpl,
     label: "Agent Hub update",
+    onProgress,
   });
   let metadata;
   try {

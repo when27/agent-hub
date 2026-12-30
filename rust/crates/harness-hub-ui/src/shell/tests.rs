@@ -9,7 +9,7 @@ use eframe::egui;
 use hub_protocol::{
     CallChange, EndRecord, EndStatus, Hello, InfoPatch, ItemKind, ItemOp, ItemState, ProcessRecord,
     ProcessSource, ProcessState, ProcessStatus, Role, SessionRecord, SessionStatus, ShowMode,
-    StreamMessage,
+    StreamMessage, UpdateProgress,
 };
 use hub_terminal::TerminalColors;
 use std::io::Cursor;
@@ -575,6 +575,59 @@ fn busy_reset_on_hello_ignores_stale_answers() {
     assert_eq!(app.busy(), Some("restart"));
     send_message(&mut app, hello_message());
     assert_eq!(app.busy(), None);
+}
+
+#[test]
+fn update_progress_blocks_update_requests_until_cleared() {
+    let (handle, mut commands) = crate::client::test_handle();
+    let mut app = app::ShellApp::new(handle, None, None, false);
+    send_message(&mut app, hello_message());
+    send_message(&mut app, StreamMessage::Synced);
+    while commands.try_recv().is_ok() {}
+
+    let active = UpdateProgress {
+        stage: "Downloading…".to_owned(),
+        percent: Some(40),
+    };
+    send_message(
+        &mut app,
+        StreamMessage::UpdateProgress(Some(active.clone())),
+    );
+    assert_eq!(app.active_update_progress(), Some(active));
+    app.request(Request::Update);
+    app.request(Request::CheckUpdate);
+    app.request(Request::Restart);
+    assert_eq!(app.busy(), None);
+    assert!(
+        commands.try_recv().is_err(),
+        "no update or restart request while progress is active"
+    );
+    assert_eq!(app.status_message(), None);
+
+    send_message(&mut app, StreamMessage::UpdateProgress(None));
+    assert_eq!(app.active_update_progress(), None);
+    app.request(Request::Update);
+    assert_eq!(app.busy(), Some("update"));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(ClientCommand::Request(Request::Update))
+    ));
+    assert_eq!(
+        app.active_update_progress(),
+        Some(UpdateProgress {
+            stage: "Starting update…".to_owned(),
+            percent: None,
+        })
+    );
+    app.handle_event(
+        ClientEvent::Response {
+            request: Request::Update,
+            result: Ok(serde_json::json!({ "restarting": false })),
+        },
+        0.0,
+    );
+    assert_eq!(app.busy(), None);
+    assert_eq!(app.active_update_progress(), None);
 }
 
 #[test]
@@ -1217,6 +1270,7 @@ pub(crate) fn hello_message() -> StreamMessage {
         settings: serde_json::json!({}),
         settings_rev: None,
         update: None,
+        update_progress: None,
     }))
 }
 

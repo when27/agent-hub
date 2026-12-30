@@ -276,6 +276,7 @@ export function createState() {
     closed: false,
     hello: null,
     update: null,
+    updateProgress: null,
     agentApps: "",
     settings: { ...DEFAULT_SETTINGS },
     hubSettings: { rev: 0, settings: {} }, // the newest ones that the hub sent
@@ -931,6 +932,16 @@ function normalizeUpdateStatus(raw) {
   };
 }
 
+function normalizeUpdateProgress(raw) {
+  if (!isPlainObject(raw)) return null;
+  const stage = typeof raw.stage === "string" ? raw.stage.trim().slice(0, 120) : "";
+  if (!stage) return null;
+  const percent = Number.isFinite(raw.percent)
+    ? Math.max(0, Math.min(100, Math.round(raw.percent)))
+    : null;
+  return { stage, percent };
+}
+
 function ensureCall(state, id) {
   let call = state.calls.get(id);
   if (call) return call;
@@ -1125,6 +1136,9 @@ export function applyMessage(state, msg) {
       if (Object.hasOwn(msg, "update")) {
         state.update = normalizeUpdateStatus(msg.update);
       }
+      state.updateProgress = Object.hasOwn(msg, "updateProgress")
+        ? normalizeUpdateProgress(msg.updateProgress)
+        : null;
       state.hubSettings = { rev: 0, settings: {} }; // a hub that restarted counts from 0 again
       takeHubSettings(state, msg);
       // Every chat and call follows: what is not sent again after a reconnect no longer exists.
@@ -1139,6 +1153,12 @@ export function applyMessage(state, msg) {
       const next = normalizeUpdateStatus(msg.update);
       const changed = JSON.stringify(next) !== JSON.stringify(state.update);
       state.update = next;
+      return { changed, kind: "update" };
+    }
+    case "updateProgress": {
+      const next = normalizeUpdateProgress(msg.progress);
+      const changed = JSON.stringify(next) !== JSON.stringify(state.updateProgress);
+      state.updateProgress = next;
       return { changed, kind: "update" };
     }
     case "agentApps": {

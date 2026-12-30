@@ -245,6 +245,7 @@ export function createWindowServer({
   let cachedPluginAppsAt = 0;
   let pluginAppsPending = null;
   let updateStatus = null;
+  let updateProgress = null;
   let agentApps = "";
   let updateCheckPending = null;
   let updateCheckPendingForced = false;
@@ -1245,6 +1246,23 @@ export function createWindowServer({
     return json(res, 200, { version: observedVersion, markdown });
   }
 
+  function normalizeProgress(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const stage = typeof raw.stage === "string" ? raw.stage.trim().slice(0, 120) : "";
+    if (!stage) return null;
+    const percent = Number.isFinite(raw.percent)
+      ? Math.max(0, Math.min(100, Math.round(raw.percent)))
+      : null;
+    return { stage, percent };
+  }
+
+  function setUpdateProgress(raw) {
+    const next = normalizeProgress(raw);
+    if (JSON.stringify(next) === JSON.stringify(updateProgress)) return;
+    updateProgress = next;
+    broadcast({ type: "updateProgress", progress: next });
+  }
+
   function streamRoute(res, req) {
     if (req.method !== "GET") return reply(res, 403);
     if (!cookieOk(req)) return reply(res, 403);
@@ -1269,6 +1287,7 @@ export function createWindowServer({
       settingsRev,
       canPin,
       ...(updateStatus ? { update: updateStatus } : {}),
+      ...(updateProgress ? { updateProgress } : {}),
     });
     writeLine(res, { type: "harnesses", open: harnessesOpen });
     writeLine(res, { type: "agentApps", text: agentApps });
@@ -1428,18 +1447,29 @@ export function createWindowServer({
           return json(res, 409, { ok: false, error: "An update or restart is already in progress." });
         }
         updateInFlight = true;
+        let callbackActive = true;
+        setUpdateProgress({ stage: "Starting update…", percent: 5 });
         try {
-          const result = await onUpdate();
+          const result = await onUpdate((progress) => {
+            if (callbackActive) setUpdateProgress(progress);
+          });
+          callbackActive = false;
           if (result && result.ok === true) {
             if (result.restarting) restarting = true;
+            else setUpdateProgress(null);
             return json(res, 200, { ok: true, restarting: Boolean(result.restarting) });
           }
+          setUpdateProgress(null);
           const message = typeof result?.error === "string" && result.error ? result.error : "Update failed.";
           return json(res, 500, { ok: false, error: message });
         } catch (err) {
+          callbackActive = false;
+          setUpdateProgress(null);
           return json(res, 500, { ok: false, error: err?.message || "Update failed." });
         } finally {
+          callbackActive = false;
           updateInFlight = false;
+          if (!restarting) setUpdateProgress(null);
         }
       });
     }
@@ -1627,6 +1657,7 @@ export function createWindowServer({
     noteBrowserExited,
     forgetPage,
     setAgentApps,
+    refreshUpdate: () => runUpdateCheck(true),
     setHarnesses,
     setProcesses,
     flushSnapshot,

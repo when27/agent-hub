@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isTestRun, root } from "./platform.js";
 import { isHelperRunning } from "./runtime.js";
-import { atomic, read } from "./transaction.js";
+import { atomic, isLocked, read } from "./transaction.js";
 
 const PAUSE_MS = 60 * 60 * 1000; // between two rounds, for a window that is opened again and again
 const COSTLY_PAUSE_MS = 24 * PAUSE_MS; // after a whole program was downloaded, whether or not that helped
@@ -57,12 +57,19 @@ function saveLast(dir, last) {
   atomic(join(dir, "autoupdate-last"), JSON.stringify(last) + "\n");
 }
 
-function isUninstalled(dir) {
+function readManagerState(dir, fallback) {
   try {
-    return JSON.parse(read(join(dir, "state.json"))).uninstalled === true;
+    const raw = read(join(dir, "state.json"));
+    if (raw === null) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
   } catch {
-    return false; // the manager never ran here
+    return fallback;
   }
+}
+
+function isUninstalled(dir) {
+  return readManagerState(dir, null)?.uninstalled === true;
 }
 
 const isRunning = (last, now) => Math.abs(now - last.startedAt) < ROUND_MS;
@@ -117,7 +124,7 @@ export async function runDueClientUpdates(ctx, clientIds) {
     ctx.report(id, message, status);
     finish(id, [{ id, updated: false, message }]);
   };
-  const isConnected = (id) => isClientConnected(id, ctx.previous);
+  const isConnected = (id) => isClientConnected(id, readManagerState(ctx.dir, ctx.previous));
   const wanted = isFull ? null : new Set(left.map(({ id }) => id));
   const isWanted = ({ id, installed, canInstall }) => (isExplicit
     ? requested.includes(id)
@@ -136,6 +143,16 @@ export async function runDueClientUpdates(ctx, clientIds) {
     }
   };
   const updateOne = async (client) => {
+    if (!isExplicit) {
+      // Re-check saved settings before each automatic app because manager.lock is separate from clients.lock.
+      if (!autoUpdateOn(ctx.dir) || isUninstalled(ctx.dir) || isLocked(ctx.dir, "manager.lock")) {
+        return false;
+      }
+      if (!isConnected(client.id)) {
+        left = left.filter((entry) => entry.id !== client.id);
+        return true;
+      }
+    }
     if (isExplicit && (!client.installed || !client.canInstall)) {
       await runUpdate(client.id);
       return true;

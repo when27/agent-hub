@@ -188,6 +188,14 @@ pub struct UpdateStatus {
     pub warning: Option<String>,
 }
 
+/// Live progress reported while an Agent Hub update runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgress {
+    pub stage: String,
+    pub percent: Option<u8>,
+}
+
 /// The fields of `change.info` that were sent and valid. The outer `Option` means "not sent";
 /// `Some(None)` means the server sent `null`, which clears the field.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -247,6 +255,8 @@ pub struct Hello {
     pub settings_rev: Option<u64>,
     /// The outer `Option` is `None` when the message had no `update` field at all.
     pub update: Option<Option<UpdateStatus>>,
+    /// Active update progress sent in `hello`, if an update is already running.
+    pub update_progress: Option<UpdateProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -267,6 +277,7 @@ pub enum StreamMessage {
         rev: Option<u64>,
     },
     Update(Option<UpdateStatus>),
+    UpdateProgress(Option<UpdateProgress>),
     /// What the last automatic update of the agent apps did, as one line.
     AgentApps(String),
     Ping,
@@ -288,6 +299,9 @@ impl StreamMessage {
                 let settings = message.get("settings").cloned().unwrap_or(Value::Null);
                 let settings_rev = message.get("settingsRev").and_then(Value::as_u64);
                 let update = message.get("update").map(normalize_update_status);
+                let update_progress = message
+                    .get("updateProgress")
+                    .and_then(normalize_update_progress);
                 Some(Self::Hello(Box::new(Hello {
                     v: finite_number(message.get("v")).unwrap_or(2.0),
                     version: string_or_empty(message.get("version")),
@@ -296,10 +310,14 @@ impl StreamMessage {
                     settings,
                     settings_rev,
                     update,
+                    update_progress,
                 })))
             }
             "update" => Some(Self::Update(
                 message.get("update").and_then(normalize_update_status),
+            )),
+            "updateProgress" => Some(Self::UpdateProgress(
+                message.get("progress").and_then(normalize_update_progress),
             )),
             "agentApps" => Some(Self::AgentApps(string_or_empty(message.get("text")))),
             "harnesses" => match message.get("open") {
@@ -536,6 +554,20 @@ fn normalize_update_status(raw: &Value) -> Option<UpdateStatus> {
         message: string_or_empty(raw.get("message")),
         warning: non_empty_string(raw.get("warning")),
     })
+}
+
+fn normalize_update_progress(raw: &Value) -> Option<UpdateProgress> {
+    let Value::Object(raw) = raw else {
+        return None;
+    };
+    let stage = trim_js(raw.get("stage")?.as_str()?);
+    if stage.is_empty() {
+        return None;
+    }
+    let stage: String = stage.chars().take(120).collect();
+    let percent =
+        finite_number(raw.get("percent")).map(|value| value.round().clamp(0.0, 100.0) as u8);
+    Some(UpdateProgress { stage, percent })
 }
 
 fn convert_change(raw: Option<&Value>, now_ms: f64) -> Option<CallChange> {

@@ -15,8 +15,9 @@ use eframe::egui::{
     self, Align, Color32, CornerRadius, CursorIcon, Galley, Layout, Painter, Rect, Role, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use hub_protocol::ProcessState;
+use hub_protocol::{ProcessState, UpdateProgress};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const WIDTH: f32 = 224.0;
 pub const FOLDED_WIDTH: f32 = 52.0;
@@ -41,6 +42,7 @@ const PROGRAM_ROW_HEIGHT: f32 = 30.0;
 const PROGRAMS_MOST: usize = 5;
 const FOOTER_BOTTOM_GAP: f32 = 10.0;
 const UPDATE_GAP: f32 = 8.0;
+pub(crate) const UPDATE_PROGRESS_HEIGHT: f32 = 46.0;
 /// The chats keep at least this much room, about two of them; the lower part gives way before.
 const LIST_MIN_HEIGHT: f32 = 200.0;
 /// The selected outline reaches three points outside a box; the scroll clip leaves room for it.
@@ -72,6 +74,10 @@ pub struct Sidebar<'a> {
     pub selected: Option<&'a str>,
     /// The version that can be installed, such as "0.12.0".
     pub update: Option<&'a str>,
+    /// Live progress while Agent Hub is updating; replaces the Update button so it cannot be clicked again.
+    pub update_progress: Option<UpdateProgress>,
+    /// Whether the Update button is disabled (for example while checking for updates or restarting).
+    pub update_disabled: bool,
 }
 
 /// What was chosen or pressed in the sidebar.
@@ -132,22 +138,36 @@ impl Sidebar<'_> {
         let opened = show_pages(ui, look, area, self.view, true);
 
         // In the lowest window the two buttons need all the room below the pages.
-        let buttons = if self.update.is_some() { 2.0 } else { 1.0 } * HEIGHT;
+        let has_update_slot = self.update_progress.is_some() || self.update.is_some();
+        let buttons = if has_update_slot { 2.0 } else { 1.0 } * HEIGHT;
         let gap = (area.bottom() - pages_bottom(area) - buttons).clamp(0.0, FOOTER_BOTTOM_GAP);
         let mut lower_top = area.bottom() - gap;
-        let mut place_button = |ui: &mut Ui, button: Button<'_>| {
+        let mut place_button = |ui: &mut Ui, button: Button<'_>, enabled: bool| {
             let size = button.size(ui);
             lower_top -= size.y;
             let at = pos2(middle - size.x / 2.0, lower_top);
-            button.show_at(ui, look, at).clicked()
+            if enabled {
+                button.show_at(ui, look, at).clicked()
+            } else {
+                show_disabled_button(ui, look, button, at, size);
+                false
+            }
         };
         let hide = Button::icon(icon::CARET_LEFT, "Hide the sidebar (Ctrl+B)");
-        let hidden = place_button(ui, hide).then_some(Action::Fold(Mode::Hidden));
-        let updated = self.update.and_then(|version| {
-            let name = update_text(version);
-            let button = Button::icon(icon::UPDATE, &name);
-            place_button(ui, button).then_some(Action::Update)
-        });
+        let hidden = place_button(ui, hide, true).then_some(Action::Fold(Mode::Hidden));
+        let updated = if let Some(progress) = &self.update_progress {
+            lower_top -= HEIGHT;
+            let rect =
+                Rect::from_min_size(pos2(middle - HEIGHT / 2.0, lower_top), vec2(HEIGHT, HEIGHT));
+            paint_folded_update_progress(ui, look, rect, progress);
+            None
+        } else {
+            self.update.and_then(|version| {
+                let name = update_text(version);
+                let button = Button::icon(icon::UPDATE, &name);
+                place_button(ui, button, !self.update_disabled).then_some(Action::Update)
+            })
+        };
 
         let list = Rect::from_min_max(
             pos2(area.left(), pages_bottom(area) + HEADING_GAP),
@@ -230,12 +250,33 @@ impl Sidebar<'_> {
         );
         let mut top = (area.bottom() - FOOTER_BOTTOM_GAP - version.size().y).round();
         let mut action = None;
-        if let Some(new_version) = self.update {
+        if let Some(progress) = &self.update_progress {
+            let mut show_version = true;
+            let mut card_bottom = top - UPDATE_GAP;
+            if card_bottom - UPDATE_PROGRESS_HEIGHT < highest {
+                show_version = false;
+                card_bottom = area.bottom() - FOOTER_BOTTOM_GAP;
+            }
+            let card_top = (card_bottom - UPDATE_PROGRESS_HEIGHT).max(highest);
+            let card_height = (card_bottom - card_top).max(28.0);
+            let rect = Rect::from_min_size(
+                pos2(area.left() + 12.0, card_top),
+                vec2((area.width() - 24.0).max(40.0), card_height),
+            );
+            paint_update_progress(ui, look, rect, progress);
+            if show_version {
+                paint_text(ui.painter(), pos2(area.left() + 12.0, top), version);
+            }
+            top = rect.top();
+        } else if let Some(new_version) = self.update {
             let name = update_text(new_version);
             let button = Button::plain(&name).with_icon(icon::UPDATE);
-            let at = pos2(area.left() + 12.0, top - UPDATE_GAP - button.size(ui).y);
+            let size = button.size(ui);
+            let at = pos2(area.left() + 12.0, top - UPDATE_GAP - size.y);
             // An update stays in reach in a low window, too.
-            if button.show_at(ui, look, at).clicked() {
+            if self.update_disabled {
+                show_disabled_button(ui, look, button, at, size);
+            } else if button.show_at(ui, look, at).clicked() {
                 action = Some(Action::Update);
             }
             paint_text(ui.painter(), pos2(area.left() + 12.0, top), version);
@@ -290,6 +331,163 @@ impl Sidebar<'_> {
 
 fn update_text(version: &str) -> String {
     format!("Update to {version}")
+}
+
+pub(crate) fn progress_label(progress: &UpdateProgress) -> String {
+    match progress.percent {
+        Some(pct) => format!("{} ({pct}%)", progress.stage),
+        None => progress.stage.clone(),
+    }
+}
+
+fn show_disabled_button(
+    ui: &mut Ui,
+    look: &Look,
+    button: Button<'_>,
+    at: egui::Pos2,
+    size: egui::Vec2,
+) {
+    let rect = Rect::from_min_size(at, size);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    child.disable();
+    let _ = button.show_at(&mut child, look, at);
+}
+
+fn paint_progress_card(
+    ui: &mut Ui,
+    look: &Look,
+    rect: Rect,
+    salt: &str,
+    progress: &UpdateProgress,
+) {
+    let spoken = progress_label(progress);
+    let id = ui.make_persistent_id(salt);
+    let response = ui.interact(rect, id, Sense::hover()).on_hover_text(&spoken);
+    response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &spoken));
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        look.card,
+        Stroke::new(1.0, look.line),
+        StrokeKind::Inside,
+    );
+}
+
+/// Paints a small spinning arc indicator (or steady working icon when reduced motion is on).
+fn paint_spinner(ui: &Ui, look: &Look, center: egui::Pos2, radius: f32) {
+    let painter = ui.painter();
+    if motion::is_reduced(ui.ctx()) {
+        icon::WORKING.paint(painter, center.round(), radius * 2.2, look.accent);
+        return;
+    }
+    let time = ui.ctx().input(|input| input.time);
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+    painter.circle_stroke(center, radius, Stroke::new(1.5, look.line));
+    let start = (time * std::f64::consts::TAU * 1.15) as f32;
+    let sweep = std::f32::consts::PI * 0.75;
+    let segments = 10;
+    let points: Vec<egui::Pos2> = (0..=segments)
+        .map(|step| {
+            let angle = start + sweep * (step as f32 / segments as f32);
+            pos2(
+                center.x + radius * angle.cos(),
+                center.y + radius * angle.sin(),
+            )
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(1.75, look.accent)));
+}
+
+/// Paints the horizontal progress track and fill (determinate or gliding indeterminate).
+fn paint_progress_bar(ui: &Ui, look: &Look, track: Rect, percent: Option<u8>) {
+    let painter = ui.painter();
+    let radius = CornerRadius::same((track.height() / 2.0).round() as u8);
+    painter.rect_filled(track, radius, look.inset);
+    let width = track.width().max(0.0);
+    if width <= 0.0 {
+        return;
+    }
+    let fill = match percent {
+        Some(pct) => {
+            let frac = f32::from(pct.min(100)) / 100.0;
+            let fill_w = if pct == 0 {
+                0.0
+            } else {
+                (width * frac).max(6.0).min(width)
+            };
+            Rect::from_min_size(track.min, vec2(fill_w, track.height()))
+        }
+        None => {
+            let seg_w = (width * 0.36).max(16.0).min(width);
+            if motion::is_reduced(ui.ctx()) {
+                Rect::from_center_size(track.center(), vec2(seg_w, track.height()))
+            } else {
+                let time = ui.ctx().input(|input| input.time);
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+                let phase = ((time * 0.75).fract()) as f32;
+                let travel = (width - seg_w).max(0.0);
+                // Smooth ease-in-out bounce across the track.
+                let t = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
+                Rect::from_min_size(
+                    pos2(track.left() + travel * t, track.top()),
+                    vec2(seg_w, track.height()),
+                )
+            }
+        }
+    };
+    if fill.width() > 0.0 {
+        painter.rect_filled(fill, radius, look.accent);
+    }
+}
+
+/// Non-clickable update progress card with spinner, stage label, percentage and progress bar.
+pub(crate) fn paint_update_progress(
+    ui: &mut Ui,
+    look: &Look,
+    rect: Rect,
+    progress: &UpdateProgress,
+) {
+    paint_progress_card(ui, look, rect, "update-progress-card", progress);
+
+    let pad_x = 9.0;
+    let top_row_y = rect.top() + 15.0;
+    let spinner_radius = 5.5;
+    let spinner_center = pos2(rect.left() + pad_x + spinner_radius, top_row_y);
+    paint_spinner(ui, look, spinner_center, spinner_radius);
+
+    let pct_galley = progress.percent.map(|pct| {
+        let text = format!("{pct}%");
+        layout(ui.painter(), &text, MONO, look.fg2, f32::INFINITY, 1)
+    });
+    let pct_width = pct_galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().x + 6.0);
+    let text_left = rect.left() + pad_x + spinner_radius * 2.0 + 7.0;
+    let text_width = (rect.right() - pad_x - pct_width - text_left).max(1.0);
+    let stage = layout(ui.painter(), &progress.stage, SMALL, look.fg, text_width, 1);
+    let stage_y = (top_row_y - stage.size().y / 2.0).round();
+    paint_text(ui.painter(), pos2(text_left.round(), stage_y), stage);
+    if let Some(galley) = pct_galley {
+        let px = (rect.right() - pad_x - galley.size().x).round();
+        let py = (top_row_y - galley.size().y / 2.0).round();
+        paint_text(ui.painter(), pos2(px, py), galley);
+    }
+
+    let bar_rect = Rect::from_min_max(
+        pos2(rect.left() + pad_x, rect.bottom() - 12.0),
+        pos2(rect.right() - pad_x, rect.bottom() - 7.0),
+    );
+    paint_progress_bar(ui, look, bar_rect, progress.percent);
+}
+
+fn paint_folded_update_progress(ui: &mut Ui, look: &Look, rect: Rect, progress: &UpdateProgress) {
+    paint_progress_card(ui, look, rect, "folded-update-progress", progress);
+    paint_spinner(ui, look, pos2(rect.center().x, rect.top() + 11.5), 5.0);
+    let bar = Rect::from_min_max(
+        pos2(rect.left() + 4.0, rect.bottom() - 7.0),
+        pos2(rect.right() - 4.0, rect.bottom() - 4.0),
+    );
+    paint_progress_bar(ui, look, bar, progress.percent);
 }
 
 fn pages_bottom(area: Rect) -> f32 {

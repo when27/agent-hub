@@ -78,8 +78,21 @@ function isLockHeld(path, owner) {
     return ageMs < UNFINISHED_LOCK_MS; // just being written
   }
 }
-export function lock(dir) {
-  const path = join(dir, "manager.lock");
+function validateLockFile(file) {
+  if (typeof file !== "string" || !/^[a-z0-9._-]+\.lock$/i.test(file)) {
+    throw new Error("Invalid manager lock file name.");
+  }
+}
+export function isLocked(dir, file = "manager.lock") {
+  validateLockFile(file);
+  const path = join(dir, file);
+  checkPath(path);
+  const owner = read(path);
+  return owner !== null && isLockHeld(path, owner);
+}
+export function lock(dir, file = "manager.lock") {
+  validateLockFile(file);
+  const path = join(dir, file);
   checkPath(path);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const value = JSON.stringify({ pid: process.pid, nonce: randomUUID() });
@@ -97,7 +110,7 @@ export function lock(dir) {
       if (read(path) === owner) retryWhileInUse(() => fs.unlinkSync(path));
     }
   }
-  throw new Error("Another update is running.");
+  throw new Error(file === "clients.lock" ? "Another agent app update is running." : "Another update is running.");
 }
 function digest(text) {
   return text === null ? null : hash(text);

@@ -4,8 +4,215 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve, sep, win32 } f
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url)).replace(/[\\/]$/, "");
+export const PROGRESS_PREFIX = "AGENT_HUB_PROGRESS ";
+const MAX_PROGRESS_LINE_CHARS = 8192;
+
+/**
+ * Parses newline-delimited `AGENT_HUB_PROGRESS <json>` lines from a byte stream.
+ * Uses streaming UTF-8 decoding and processes complete lines before bounding any unfinished tail.
+ */
+export function createProgressLineParser(onProgress, { maxLineChars = MAX_PROGRESS_LINE_CHARS } = {}) {
+  const decoder = new StringDecoder("utf8");
+  let remainder = "";
+  let droppingLongLine = false;
+  let stopped = false;
+
+  function emitLine(rawLine) {
+    if (stopped || typeof onProgress !== "function") return;
+    const line = rawLine.trim();
+    if (!line.startsWith(PROGRESS_PREFIX)) return;
+    try {
+      const data = JSON.parse(line.slice(PROGRESS_PREFIX.length));
+      if (typeof data?.stage === "string" && data.stage.trim()) {
+        const percent = Number.isFinite(data.percent)
+          ? Math.max(0, Math.min(100, Math.round(data.percent)))
+          : null;
+        onProgress({ stage: data.stage.trim().slice(0, 120), percent });
+      }
+    } catch { /* ignore malformed progress line */ }
+  }
+
+  function consume(text) {
+    if (stopped || !text) return;
+    let start = 0;
+    while (start < text.length) {
+      const nl = text.indexOf("\n", start);
+      if (nl === -1) {
+        if (!droppingLongLine) {
+          const piece = text.slice(start);
+          if (remainder.length + piece.length > maxLineChars) {
+            remainder = "";
+            droppingLongLine = true;
+          } else {
+            remainder += piece;
+          }
+        }
+        return;
+      }
+      const segment = text.slice(start, nl);
+      start = nl + 1;
+      if (droppingLongLine) {
+        droppingLongLine = false;
+        remainder = "";
+        continue;
+      }
+      const fullLine = remainder ? remainder + segment : segment;
+      remainder = "";
+      if (fullLine.length <= maxLineChars) emitLine(fullLine);
+    }
+  }
+
+  return {
+    push(chunk) {
+      if (stopped || chunk == null) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      consume(decoder.write(buf));
+    },
+    end() {
+      if (stopped) return;
+      consume(decoder.end());
+      if (!droppingLongLine && remainder && remainder.length <= maxLineChars) {
+        emitLine(remainder);
+      }
+      remainder = "";
+      droppingLongLine = false;
+    },
+    stop() {
+      stopped = true;
+      remainder = "";
+      droppingLongLine = false;
+    },
+  };
+}
+
+/** Attaches a stderr JSON progress writer when an updater request asks for progress streaming. */
+export function installProgressWriter(options) {
+  if (!options || typeof options !== "object" || options.reportProgress !== true) return;
+  options.onProgress = (progress) => {
+    try {
+      process.stderr.write(PROGRESS_PREFIX + JSON.stringify(progress) + "\n");
+    } catch { /* ignore broken pipe */ }
+  };
+}
+
+/**
+ * Runs a Node subprocess with JSON stdin, bounded stdout, streaming stderr progress, and
+ * supervised timeout termination (SIGTERM -> SIGKILL -> hard give-up).
+ */
+export function runProgressSubprocess({
+  command = process.execPath,
+  args,
+  cwd,
+  stdinPayload,
+  timeoutMs = 540_000,
+  killGraceMs = 5_000,
+  maxStdoutBytes = 4 * 1024 * 1024,
+  spawnImpl = spawn,
+  forwardSignals = false,
+  onProgress,
+}) {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    let timedOut = false;
+    let timer = null;
+    let killTimer = null;
+    let giveUpTimer = null;
+    let child;
+    const reportProgress = typeof onProgress === "function";
+    const parser = createProgressLineParser((progress) => {
+      if (!settled && !timedOut && reportProgress) onProgress(progress);
+    });
+    const onParentSignal = () => {
+      try { child?.kill(); } catch { /* already gone */ }
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      parser.stop();
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (giveUpTimer) clearTimeout(giveUpTimer);
+      if (forwardSignals) {
+        process.removeListener("SIGTERM", onParentSignal);
+        process.removeListener("SIGINT", onParentSignal);
+      }
+      resolvePromise(result);
+    };
+    try {
+      child = spawnImpl(command, args, {
+        ...(cwd ? { cwd } : {}),
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch {
+      return finish({ status: 1, stdout: "", stdoutOverflow: false, timedOut: false, exited: true });
+    }
+    if (!child || !child.stdin || !child.stdout || !child.stderr) {
+      return finish({ status: 1, stdout: "", stdoutOverflow: false, timedOut: false, exited: true });
+    }
+    if (forwardSignals) {
+      process.once("SIGTERM", onParentSignal);
+      process.once("SIGINT", onParentSignal);
+    }
+    const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 540_000;
+    const graceMs = Number.isFinite(killGraceMs) && killGraceMs > 0 ? killGraceMs : 5_000;
+    timer = setTimeout(() => {
+      timedOut = true;
+      parser.stop();
+      try { child.kill(); } catch { /* already gone */ }
+      killTimer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* already gone */ }
+      }, graceMs);
+      killTimer.unref?.();
+      giveUpTimer = setTimeout(() => {
+        finish({ status: 1, stdout: "", stdoutOverflow: false, timedOut: true, exited: false });
+      }, graceMs * 2);
+      giveUpTimer.unref?.();
+    }, limitMs);
+    timer.unref?.();
+
+    const stdoutChunks = [];
+    let stdoutBytes = 0;
+    let stdoutOverflow = false;
+    child.stdout.on("data", (chunk) => {
+      if (timedOut || settled) return;
+      const buf = Buffer.from(chunk);
+      if (stdoutBytes + buf.length <= maxStdoutBytes) {
+        stdoutChunks.push(buf);
+        stdoutBytes += buf.length;
+      } else {
+        stdoutOverflow = true;
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      if (!reportProgress || timedOut || settled) return;
+      parser.push(chunk);
+    });
+    child.once("error", () => finish({ status: 1, stdout: "", stdoutOverflow, timedOut, exited: true }));
+    child.once("close", (code) => {
+      if (timedOut) {
+        return finish({ status: 1, stdout: "", stdoutOverflow, timedOut: true, exited: true });
+      }
+      if (reportProgress) parser.end();
+      finish({
+        status: code ?? 1,
+        stdout: Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8"),
+        stdoutOverflow,
+        timedOut: false,
+        exited: true,
+      });
+    });
+    child.stdin.on("error", () => {});
+    try {
+      child.stdin.end(stdinPayload);
+    } catch {
+      // Close event reports failure.
+    }
+  });
+}
 export const hash = (data) => createHash("sha256").update(data).digest("hex");
 let defaultHome;
 function resolveRealHome(home) {

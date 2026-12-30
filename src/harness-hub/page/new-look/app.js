@@ -27,7 +27,7 @@ import { PluginsPage } from "./plugins.js";
 import { PresetsPage } from "./presets.js";
 import { ReaPage, reaActionFeedback } from "./rea.js";
 import { SettingsPage } from "./settings.js";
-import { byId, ChatList } from "./sidebar.js";
+import { applyUpdateProgress, byId, ChatList } from "./sidebar.js";
 import { SkillsPage } from "./skills.js";
 import { TeamCanvas } from "./team-canvas.js";
 import { TeamMenu } from "./team-menu.js";
@@ -58,6 +58,12 @@ const app = byId("app");
 const liveRegion = byId("live-region");
 const noteEl = byId("note");
 const updateBtn = byId("update-btn");
+const updateProgressEntry = {
+  el: byId("update-progress"),
+  stage: byId("update-progress-stage"),
+  pct: byId("update-progress-pct"),
+  fill: byId("update-progress-fill"),
+};
 const managerBtn = byId("open-manager");
 const refreshBtn = byId("refresh-btn");
 const shortcuts = byId("shortcuts");
@@ -566,8 +572,14 @@ function setBusy(value) {
   scheduleRender();
 }
 
+function activeUpdateProgress() {
+  if (state.updateProgress) return state.updateProgress;
+  if (busy === "update") return { stage: "Starting update…", percent: null };
+  return null;
+}
+
 async function checkForUpdates() {
-  if (busy) return;
+  if (busy || state.updateProgress) return;
   setBusy("check");
   showNote("");
   try {
@@ -580,7 +592,7 @@ async function checkForUpdates() {
 
 /** Updates Harness Hub or starts it anew. Both close this window and open the next one. */
 async function replaceWindow(action) {
-  if (busy) return;
+  if (busy || state.updateProgress) return;
   if (skillsPage.hasUnsaved()) {
     if (!window.confirm(UNSAVED_QUESTION)) return;
     isLeavingAgreed = true;
@@ -609,13 +621,22 @@ async function replaceWindow(action) {
 // Drawing
 
 function renderUpdateButton() {
+  const progress = activeUpdateProgress();
+  if (progress) {
+    updateBtn.classList.add("hidden");
+    updateBtn.disabled = true;
+    updateProgressEntry.el.classList.remove("hidden");
+    applyUpdateProgress(updateProgressEntry, progress);
+    return;
+  }
+  updateProgressEntry.el.classList.add("hidden");
   const update = state.update;
   const version = update?.latestVersion || update?.latestTag?.replace(/^v/, "") || "";
-  const text = busy === "update" ? "Updating…" : `Update${version ? ` to ${version}` : ""}`;
+  const text = `Update${version ? ` to ${version}` : ""}`;
   updateBtn.classList.toggle("hidden", update?.available !== true);
   updateBtn.querySelector("span").textContent = text;
   updateBtn.setAttribute("aria-label", text);
-  updateBtn.title = busy === "update" ? text : `${text} and restart Harness Hub`;
+  updateBtn.title = `${text} and restart Harness Hub`;
   updateBtn.disabled = busy !== "";
 }
 
@@ -671,13 +692,15 @@ function flushRender() {
   if (activePage === "rea") reaPage.render({ ...rea });
   if (activePage === "changelog") changelogPage.render(changelog);
   if (activePage === "settings") {
+    const updateProgress = activeUpdateProgress();
     settingsPage.render({
       settings: state.settings,
       canPin: state.hello?.canPin === true,
       version: state.hello?.version ?? "",
       update: state.update,
+      updateProgress,
       agentApps: state.agentApps,
-      busy,
+      busy: busy || (updateProgress ? "update" : ""),
     });
   }
   renderUpdateButton();

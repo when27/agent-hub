@@ -536,7 +536,10 @@ impl ShellApp {
 
     pub(crate) fn request(&mut self, request: Request) {
         if matches!(&request, Request::Update | Request::Restart) {
-            if self.leaving.is_some() || self.data.busy.is_some() {
+            if self.leaving.is_some()
+                || self.data.busy.is_some()
+                || self.state.visible().update_progress.is_some()
+            {
                 return;
             }
             let losses = [
@@ -652,7 +655,7 @@ impl ShellApp {
                 data.manager_pending = true;
             }
             _ => {
-                if data.busy.is_some() {
+                if data.busy.is_some() || self.state.visible().update_progress.is_some() {
                     return;
                 }
                 data.busy = Some(match request {
@@ -819,7 +822,6 @@ impl ShellApp {
         self.data.models_error.as_deref()
     }
 
-    #[cfg(test)]
     pub(crate) fn busy(&self) -> Option<&'static str> {
         self.data.busy
     }
@@ -1099,18 +1101,36 @@ impl ShellApp {
         }
     }
 
+    /// Live update progress from the server, or an immediate optimistic state right after the user
+    /// clicks Update before the first server event arrives.
+    pub(crate) fn active_update_progress(&self) -> Option<hub_protocol::UpdateProgress> {
+        if let Some(progress) = self.state.visible().update_progress.clone() {
+            return Some(progress);
+        }
+        (self.data.busy == Some("update")).then(|| hub_protocol::UpdateProgress {
+            stage: "Starting update…".to_owned(),
+            percent: None,
+        })
+    }
+
     /// What the Settings page shows.
     pub(crate) fn settings_facts(&self) -> crate::new_look::settings::Facts<'_> {
         let state = self.state.visible();
         let mut settings = state.settings.clone();
         settings.show = self.shown_mode(); // at once, as in the top bar
+        let update_progress = self.active_update_progress();
+        let busy = self
+            .data
+            .busy
+            .or_else(|| update_progress.as_ref().map(|_| "update"));
         crate::new_look::settings::Facts {
             settings,
             can_pin: state.can_pin,
             version: &state.version,
             update: state.update.as_ref(),
+            update_progress,
             agent_apps: &state.agent_apps,
-            busy: self.data.busy,
+            busy,
         }
     }
 

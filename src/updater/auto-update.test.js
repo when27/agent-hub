@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { managerHome, root } from "./platform.js";
-import { lock } from "./transaction.js";
+import { isLocked, lock } from "./transaction.js";
 import { manage } from "./manager.js";
 import { createUpdateStarter, isInUse } from "./app-use.js";
 import {
@@ -178,6 +178,70 @@ test("a manager that is already working keeps the update out", async (t) => {
   }
   assert.deepEqual(asked, []);
   assert.equal(fs.existsSync(file), false);
+});
+
+test("clients updates use clients.lock without blocking a manager lock", async (t) => {
+  const { dir, asked, run } = fixture(t);
+  const releaseClients = lock(dir, "clients.lock");
+  try {
+    assert.equal(isLocked(dir, "manager.lock"), false);
+    await assert.rejects(run(), /Another agent app update is running\./);
+    const releaseManager = lock(dir, "manager.lock");
+    try {
+      assert.equal(isLocked(dir, "manager.lock"), true);
+      assert.equal(isLocked(dir, "clients.lock"), true);
+    } finally {
+      releaseManager();
+    }
+  } finally {
+    releaseClients();
+  }
+  assert.deepEqual(asked, []);
+  await run();
+  assert.deepEqual(asked, ["claude"]);
+});
+
+test("an automatic round re-checks settings and connections before each app while named updates keep going", async (t) => {
+  const twoApps = async () => [client("claude"), client("codex")];
+
+  const off = fixture(t);
+  const offEvents = await off.run({
+    listClients: twoApps,
+    updateClients: async (ids) => {
+      off.asked.push(...ids);
+      saveAutoUpdate(off.dir, false);
+      return ids.map(updated);
+    },
+  });
+  assert.deepEqual(off.asked, ["claude"]);
+  assert.deepEqual(offEvents, []);
+  assert.deepEqual(lastAutoUpdate(off.dir).results, [updated("claude")]);
+
+  const disconnected = fixture(t);
+  await disconnected.run({
+    listClients: twoApps,
+    updateClients: async (ids) => {
+      disconnected.asked.push(...ids);
+      fs.writeFileSync(join(disconnected.dir, "state.json"), JSON.stringify({ schema: 1, disabled: ["codex"] }));
+      return ids.map(updated);
+    },
+  });
+  assert.deepEqual(disconnected.asked, ["claude"]);
+  assert.deepEqual(lastAutoUpdate(disconnected.dir).results, [updated("claude")]);
+
+  const explicit = fixture(t);
+  await explicit.run({
+    clientIds: ["claude", "codex"],
+    listClients: twoApps,
+    updateClients: async (ids) => {
+      explicit.asked.push(...ids);
+      saveAutoUpdate(explicit.dir, false);
+      fs.writeFileSync(join(explicit.dir, "state.json"), JSON.stringify({ schema: 1, disabled: ["codex"] }));
+      return ids.map(updated);
+    },
+  });
+  assert.deepEqual(explicit.asked, ["claude", "codex"]);
+  assert.deepEqual(lastAutoUpdate(explicit.dir).results, [updated("claude"), updated("codex")]);
 });
 
 test("Harness Hub starts a due update as a program of its own and otherwise nothing", (t) => {

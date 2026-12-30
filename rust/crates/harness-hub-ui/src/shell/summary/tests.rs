@@ -14,6 +14,7 @@ fn hello_message() -> StreamMessage {
         settings: serde_json::json!({}),
         settings_rev: None,
         update: None,
+        update_progress: None,
     }))
 }
 

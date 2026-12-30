@@ -53,6 +53,14 @@
 
       <div class="sidebar-foot">
         <button id="update-btn" class="button is-plain hidden" type="button"><i class="icon icon-update" aria-hidden="true"></i><span></span></button>
+        <div id="update-progress" class="update-progress hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div class="update-progress-row">
+            <span class="update-spinner" aria-hidden="true"></span>
+            <span id="update-progress-stage" class="update-progress-stage"></span>
+            <span id="update-progress-pct" class="update-progress-pct"></span>
+          </div>
+          <div class="update-progress-track"><div id="update-progress-fill" class="update-progress-fill"></div></div>
+        </div>
         <button id="hide-btn" class="button is-icon" type="button" title="Hide the sidebar (Ctrl+B)" aria-label="Hide the sidebar"><i class="icon icon-caret-left" aria-hidden="true"></i></button>
         <span id="version" class="version"></span>
       </div>

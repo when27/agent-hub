@@ -68,10 +68,27 @@ use crate::test_support::{role_of, status_of};
 struct Painted {
     texts: Vec<(String, Rect)>,
     copied: Vec<String>,
+    /// Every rectangle shape's own rect, fill, stroke and corner radius.
+    rects: Vec<(Rect, egui::Color32, egui::Stroke, egui::CornerRadius)>,
     /// The canvas, and everything that is drawn on it.
     canvas: Option<(Rect, Rect)>,
     /// Whether the minimap was drawn.
     minimap: bool,
+}
+
+fn collect_rect_shapes(
+    shape: &Shape,
+    out: &mut Vec<(Rect, egui::Color32, egui::Stroke, egui::CornerRadius)>,
+) {
+    match shape {
+        Shape::Rect(rect) => out.push((rect.rect, rect.fill, rect.stroke, rect.corner_radius)),
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_rect_shapes(shape, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Runs one frame, returning every text with the part of it that is visible, and any copied text.
@@ -153,10 +170,15 @@ fn painted_at(
             _ => None,
         })
         .collect();
+    let mut rects = Vec::new();
+    for clipped in &output.shapes {
+        collect_rect_shapes(&clipped.shape, &mut rects);
+    }
     output.drop_without_applying_deltas();
     Painted {
         texts,
         copied,
+        rects,
         canvas,
         minimap,
     }
@@ -328,6 +350,37 @@ const CHAT_TITLES: [&str; 2] = [
     "Add a checkout page with saved cards",
     "Tidy the release notes",
 ];
+
+fn available_update() -> hub_protocol::UpdateStatus {
+    hub_protocol::UpdateStatus {
+        available: true,
+        current_version: "0.9.0".to_owned(),
+        latest_version: Some("0.10.0".to_owned()),
+        latest_tag: None,
+        release_url: None,
+        packaged: true,
+        checked_at: Some(NOW),
+        message: String::new(),
+        warning: None,
+    }
+}
+
+fn update_progress_card(
+    rects: &[(Rect, egui::Color32, egui::Stroke, egui::CornerRadius)],
+    sidebar_width: f32,
+) -> Option<Rect> {
+    let look = Look::of(egui::Theme::Dark);
+    rects.iter().find_map(|(rect, fill, stroke, radius)| {
+        (*fill == look.card
+            && stroke.width == 1.0
+            && stroke.color == look.line
+            && *radius == egui::CornerRadius::same(6)
+            && rect.left() >= 0.0
+            && rect.right() <= sidebar_width + 0.5
+            && rect.height() >= 28.0)
+            .then_some(*rect)
+    })
+}
 
 /// The page's stylesheets, whose values the native window repeats.
 const BASE_CSS: &str = include_str!("../../../../../src/harness-hub/page/new-look/base.css");
@@ -1417,6 +1470,99 @@ fn the_update_button_stays_below_the_manager_row_at_every_height() {
                 assert!(
                     !update.intersect(*chats).is_positive(),
                     "the update button at {update:?} overlaps Chats at {chats:?} ({case})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn update_progress_replaces_the_update_button_and_cannot_be_clicked() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    let progress = hub_protocol::UpdateProgress {
+        stage: "Downloading…".to_owned(),
+        percent: Some(40),
+    };
+    trial.hear(
+        vec![
+            StreamMessage::Update(Some(available_update())),
+            StreamMessage::UpdateProgress(Some(progress.clone())),
+        ],
+        NOW,
+    );
+    let in_sidebar = |rect: &Rect| rect.left() < SIDEBAR_WIDTH;
+    let Painted { texts, rects, .. } = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
+    assert!(shows(&texts, "Downloading…", in_sidebar));
+    assert!(shows(&texts, "40%", in_sidebar));
+    assert!(!shows(&texts, "Update to 0.10.0", in_sidebar));
+    assert!(!shows(&texts, icon::UPDATE.glyph, in_sidebar));
+    let card = update_progress_card(&rects, SIDEBAR_WIDTH)
+        .expect("the progress indicator is painted instead of the button");
+    click_at(&mut trial, &ctx, WIDE, card.center());
+    assert_eq!(
+        trial.app.busy(),
+        None,
+        "the progress indicator does not start an update"
+    );
+    assert_eq!(trial.app.active_update_progress(), Some(progress));
+    let texts = frame(&mut trial, &ctx, WIDE, Vec::new());
+    assert!(shows(&texts, "Downloading…", in_sidebar));
+    assert!(!shows(&texts, "Update to 0.10.0", in_sidebar));
+
+    trial.hear(vec![StreamMessage::UpdateProgress(None)], NOW);
+    let Painted { texts, rects, .. } = painted(&mut trial, &ctx, WIDE, Vec::new(), None);
+    assert!(shows(&texts, "Update to 0.10.0", in_sidebar));
+    assert!(shows(&texts, icon::UPDATE.glyph, in_sidebar));
+    assert!(!shows(&texts, "Downloading…", in_sidebar));
+    assert_eq!(update_progress_card(&rects, SIDEBAR_WIDTH), None);
+}
+
+#[test]
+fn update_progress_never_overlaps_the_manager_row_at_key_heights() {
+    let ctx = context(egui::Theme::Dark);
+    let mut trial = Window::trial(NOW);
+    trial.hear(
+        vec![
+            StreamMessage::Update(Some(available_update())),
+            StreamMessage::UpdateProgress(Some(hub_protocol::UpdateProgress {
+                stage: "Downloading…".to_owned(),
+                percent: Some(40),
+            })),
+        ],
+        NOW,
+    );
+    for mode in [Mode::Expanded, Mode::Icons] {
+        trial.app.sidebar = mode;
+        let sidebar_width = if mode == Mode::Icons {
+            sidebar::FOLDED_WIDTH
+        } else {
+            SIDEBAR_WIDTH
+        };
+        for height in [320.0_f32, 330.0, 340.0, 600.0] {
+            let size = egui::vec2(WIDE.x, height);
+            let case = format!("{mode:?} at height {height}");
+            let Painted { texts, rects, .. } = painted(&mut trial, &ctx, size, Vec::new(), None);
+            let card = update_progress_card(&rects, sidebar_width)
+                .unwrap_or_else(|| panic!("progress indicator is not painted ({case})"));
+            let wrench = find(&texts, icon::WRENCH.glyph, true);
+            assert!(
+                !card.intersect(wrench).is_positive(),
+                "progress card {card:?} overlaps the manager icon {wrench:?} ({case})"
+            );
+            assert!(
+                card.top() >= wrench.bottom(),
+                "progress card {card:?} is not below the manager icon {wrench:?} ({case})"
+            );
+            if mode == Mode::Expanded {
+                let label = find(&texts, "Manage Agent Hub", true);
+                assert!(
+                    !card.intersect(label).is_positive(),
+                    "progress card {card:?} overlaps Manage Agent Hub {label:?} ({case})"
+                );
+                assert!(
+                    card.top() >= label.bottom(),
+                    "progress card {card:?} is not below Manage Agent Hub {label:?} ({case})"
                 );
             }
         }

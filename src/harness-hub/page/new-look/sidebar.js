@@ -19,6 +19,49 @@ export function makeIcon(name) {
   return icon;
 }
 
+export function progressLabel(progress) {
+  const pct = Number.isInteger(progress?.percent) ? Math.max(0, Math.min(100, progress.percent)) : null;
+  return pct === null ? progress.stage : `${progress.stage} (${pct}%)`;
+}
+
+export function makeUpdateProgress() {
+  const el = make("div", "update-progress");
+  el.setAttribute("role", "progressbar");
+  el.setAttribute("aria-valuemin", "0");
+  el.setAttribute("aria-valuemax", "100");
+  const row = make("div", "update-progress-row");
+  const spinner = make("span", "update-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  const stage = make("span", "update-progress-stage");
+  const pct = make("span", "update-progress-pct");
+  row.append(spinner, stage, pct);
+  const track = make("div", "update-progress-track");
+  const fill = make("div", "update-progress-fill");
+  track.append(fill);
+  el.append(row, track);
+  return { el, stage, pct, fill };
+}
+
+export function applyUpdateProgress(entry, progress) {
+  const pct = Number.isInteger(progress.percent) ? Math.max(0, Math.min(100, progress.percent)) : null;
+  const spoken = progressLabel(progress);
+  entry.el.classList.toggle("is-indeterminate", pct === null);
+  entry.el.title = spoken;
+  entry.el.setAttribute("aria-label", spoken);
+  if (pct === null) {
+    entry.el.removeAttribute("aria-valuenow");
+    entry.fill.style.width = "";
+    delete entry.fill.dataset.zero;
+  } else {
+    entry.el.setAttribute("aria-valuenow", String(pct));
+    entry.fill.style.width = `${pct}%`;
+    entry.fill.dataset.zero = pct === 0 ? "1" : "0";
+  }
+  if (entry.stage.textContent !== progress.stage) entry.stage.textContent = progress.stage;
+  const pctText = pct === null ? "" : `${pct}%`;
+  if (entry.pct.textContent !== pctText) entry.pct.textContent = pctText;
+}
+
 export function makeBadge(role, size = "is-small") {
   const badge = make("span", `badge ${size}`.trim());
   badge.dataset.role = role;

@@ -188,7 +188,9 @@ Each program is updated the way it was installed:
 
 To see what happened, open **Settings** in Harness Hub, or run `agent-hub doctor`. To turn it off, clear
 **Update the agent apps when Harness Hub opens** in the manager, or run `agent-hub autoupdate off`. When the hub can't
-tell which programs are running, it stops without updating anything more. These updates aren't recorded for `rollback`.
+tell which programs are running, it stops without updating anything more. These updates use their own lock so they don't
+block an Agent Hub update, stay out while Agent Hub itself is updating, and check your auto-update switch and connected
+apps again before each app. They aren't recorded for `rollback`.
 
 ## Status commands
 

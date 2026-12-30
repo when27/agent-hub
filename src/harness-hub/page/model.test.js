@@ -673,6 +673,46 @@ describe("model", () => {
     assert.equal(state.update, null);
   });
 
+  it("normalizes live update progress from hello and updateProgress messages", () => {
+    const state = createState();
+    assert.equal(state.updateProgress, null);
+    applyMessage(state, { type: "hello", v: 2 });
+    assert.equal(state.updateProgress, null);
+    applyMessage(state, { type: "hello", v: 2, updateProgress: null });
+    assert.equal(state.updateProgress, null);
+    applyMessage(state, { type: "hello", v: 2, updateProgress: { stage: "  Downloading  ", percent: 42.6 } });
+    assert.deepEqual(state.updateProgress, { stage: "Downloading", percent: 43 });
+
+    assert.deepEqual(applyMessage(state, { type: "updateProgress", progress: null }), { changed: true, kind: "update" });
+    assert.equal(state.updateProgress, null);
+    assert.deepEqual(applyMessage(state, { type: "updateProgress", progress: null }), { changed: false, kind: "update" });
+    for (const progress of [null, undefined, {}, { stage: "" }, { stage: "   " }, { stage: 42 }, { stage: null }, "text", 5, []]) {
+      applyMessage(state, { type: "updateProgress", progress: { stage: "Previous", percent: 1 } });
+      assert.deepEqual(applyMessage(state, { type: "updateProgress", progress }), { changed: true, kind: "update" }, JSON.stringify(progress));
+      assert.equal(state.updateProgress, null, JSON.stringify(progress));
+    }
+
+    assert.deepEqual(applyMessage(state, {
+      type: "updateProgress",
+      progress: { stage: "Installing Agent Hub", percent: -5 },
+    }), { changed: true, kind: "update" });
+    assert.deepEqual(state.updateProgress, { stage: "Installing Agent Hub", percent: 0 });
+    assert.deepEqual(applyMessage(state, {
+      type: "updateProgress",
+      progress: { stage: "Installing Agent Hub", percent: 0 },
+    }), { changed: false, kind: "update" });
+
+    applyMessage(state, { type: "updateProgress", progress: { stage: "Finishing", percent: 150 } });
+    assert.deepEqual(state.updateProgress, { stage: "Finishing", percent: 100 });
+    applyMessage(state, { type: "updateProgress", progress: { stage: "Working", percent: "50" } });
+    assert.deepEqual(state.updateProgress, { stage: "Working", percent: null });
+    applyMessage(state, { type: "updateProgress", progress: { stage: "Working", percent: null } });
+    assert.deepEqual(state.updateProgress, { stage: "Working", percent: null });
+
+    applyMessage(state, { type: "hello", v: 2 });
+    assert.equal(state.updateProgress, null);
+  });
+
   it("labels preset default roles for each preset and falls back to the high defaults", () => {
     for (const id of ["low", "medium"]) {
       assert.equal(presetDefaultRoleLabel(id, "presetWorker"), "DeepSeek Alibaba · high");

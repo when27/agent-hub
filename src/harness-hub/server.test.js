@@ -1814,6 +1814,107 @@ test("POST /update needs cookie and origin, rejects concurrency, and reports 501
   assert.equal(updates, 3);
 });
 
+test("POST /update broadcasts progress, sends it in hello mid-update, and rejects a concurrent update", async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let onProgress;
+  let updates = 0;
+  const ctx = await withCookie(t, {
+    onUpdate: async (report) => {
+      updates += 1;
+      onProgress = report;
+      report({ stage: "Downloading Agent Hub 1.2.0…", percent: 42.6 });
+      await gate;
+      return { ok: true, restarting: false };
+    },
+  });
+  const stream = openStream(t, ctx.port, ctx.cookie);
+  await stream.waitFor((line) => line.type === "hello");
+  const from = stream.lines.length;
+  const first = fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  await waitFor(() => updates === 1, 2000, "the update to start");
+  assert.deepEqual(
+    await stream.waitFor((line) => line.type === "updateProgress" && line.progress?.stage === "Starting update…"),
+    { type: "updateProgress", progress: { stage: "Starting update…", percent: 5 } },
+  );
+  assert.deepEqual(
+    await stream.waitFor((line) => line.type === "updateProgress" && line.progress?.stage === "Downloading Agent Hub 1.2.0…"),
+    { type: "updateProgress", progress: { stage: "Downloading Agent Hub 1.2.0…", percent: 43 } },
+  );
+
+  const mid = openStream(t, ctx.port, ctx.cookie);
+  const midHello = await mid.waitFor((line) => line.type === "hello");
+  assert.deepEqual(midHello.updateProgress, { stage: "Downloading Agent Hub 1.2.0…", percent: 43 });
+
+  const second = await fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+  assert.equal(second.status, 409);
+  assert.deepEqual(await second.json(), { ok: false, error: "An update or restart is already in progress." });
+
+  release();
+  const response = await first;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, restarting: false });
+  await waitFor(
+    () => stream.lines.slice(from).some((line) => line.type === "updateProgress" && line.progress === null),
+    2000,
+    "progress cleared",
+  );
+
+  onProgress({ stage: "Late after finish", percent: 99 });
+  ctx.hubWindow.setAgentApps("after-late-resolve");
+  await stream.waitFor((line) => line.type === "agentApps" && line.text === "after-late-resolve");
+  assert.equal(
+    stream.lines.some((line) => line.type === "updateProgress" && line.progress?.stage === "Late after finish"),
+    false,
+  );
+  const later = openStream(t, ctx.port, ctx.cookie);
+  const laterHello = await later.waitFor((line) => line.type === "hello");
+  assert.equal(Object.hasOwn(laterHello, "updateProgress"), false);
+});
+
+test("POST /update clears progress on failure and ignores late progress callbacks", async (t) => {
+  const callbacks = [];
+  let calls = 0;
+  const ctx = await withCookie(t, {
+    onUpdate: async (report) => {
+      calls += 1;
+      callbacks.push(report);
+      report({ stage: `Working ${calls}`, percent: 30 });
+      if (calls === 1) return { ok: false, error: "Download failed." };
+      throw new Error("Download failed.");
+    },
+  });
+  const stream = openStream(t, ctx.port, ctx.cookie);
+  await stream.waitFor((line) => line.type === "hello");
+  for (const label of ["returned failure", "thrown failure"]) {
+    const from = stream.lines.length;
+    const response = await fetch(`${ctx.base}/update`, { method: "POST", headers: pageHeaders(ctx), body: "{}" });
+    assert.equal(response.status, 500, label);
+    assert.deepEqual(await response.json(), { ok: false, error: "Download failed." }, label);
+    await waitFor(
+      () => stream.lines.slice(from).some((line) =>
+        line.type === "updateProgress" && line.progress?.stage === `Working ${calls}` && line.progress?.percent === 30),
+      2000,
+      `${label} progress`,
+    );
+    await waitFor(
+      () => stream.lines.slice(from).some((line) => line.type === "updateProgress" && line.progress === null),
+      2000,
+      `${label} progress clear`,
+    );
+  }
+  for (const [index, callback] of callbacks.entries()) callback({ stage: `Late after failure ${index}`, percent: 90 });
+  ctx.hubWindow.setAgentApps("after-late-failure");
+  await stream.waitFor((line) => line.type === "agentApps" && line.text === "after-late-failure");
+  assert.equal(
+    stream.lines.some((line) => line.type === "updateProgress" && line.progress?.stage?.startsWith("Late after failure")),
+    false,
+  );
+  const later = openStream(t, ctx.port, ctx.cookie);
+  const laterHello = await later.waitFor((line) => line.type === "hello");
+  assert.equal(Object.hasOwn(laterHello, "updateProgress"), false);
+});
+
 test("processes event follows harnesses in the initial stream, updates on live activity, and reports discovery failures", async (t) => {
   const alive = new Set([100, 200, 300]);
   const ctx = await withCookie(t, { isAlive: (pid) => alive.has(pid), snapshotDebounceMs: 60_000 });

@@ -2,6 +2,36 @@
 
 What's new in each version of Agent Hub, newest first.
 
+## 1.1.1 (2026-12-30)
+
+This release fixes Harness Hub's in-app updater and shows live progress while an update runs. Background agent app updates no
+longer block Agent Hub from updating itself, and clicking Update turns the button into a non-clickable progress bar instead of
+sitting idle while you wonder if anything is happening.
+
+### Changed
+
+- Clicking **Update** in Harness Hub's sidebar or **Settings** page now replaces the button with a loading indicator, live stage
+  label, percentage and progress bar (in both the native window and the browser page, including the folded sidebar). Repeat
+  clicks, update checks and restarts wait until the update finishes.
+
+### Fixed
+
+- Background agent app updates (`clients update --due`) that start when Harness Hub opens used the same lock as Agent Hub
+  itself, so clicking **Update** right after opening the window failed with "Another update is running." Agent app updates now
+  keep their own lock, stay out while Agent Hub is updating, and re-check your auto-update setting and connected apps before
+  each app.
+- Harness Hub no longer restarts into the same old version when an update hits a warning, finds no published release, or is
+  already up to date. It only restarts after a new release package or Git fast-forward is confirmed, and shows any warning
+  clearly instead.
+- Update reconciliation waits for a timed-out phase process to stop before rolling back, and late progress messages after an
+  update ends can no longer leave the progress bar stuck on screen.
+
+### Upgrading
+
+- Restart your agent apps, and close Harness Hub once and open it again.
+- If you're updating from version `1.1.0` or earlier and clicking **Update** says another update is running, wait a minute for
+  the background agent app check to finish or run `agent-hub update` in a terminal once.
+
 ## 1.1.0 (2026-12-29)
 
 This version is a big clean-up and a smoother look for Harness Hub. We read every part of Agent Hub again, fixed what turned up,

@@ -22,7 +22,11 @@ function loadedWith(file, found = new Map(), from = "") {
 
 const show = (path) => relative(root, path).replaceAll("\\", "/");
 
-const ENTRIES = ["bin/updater.js", ...["app-server", "app", "gui", "clients", "auto-update"].map((name) => `src/updater/${name}.js`)];
+const ENTRIES = [
+  "bin/updater.js",
+  ...["app-server", "app", "gui", "clients", "auto-update", "request", "phase", "release-check"]
+    .map((name) => `src/updater/${name}.js`),
+];
 
 for (const entry of ENTRIES) {
   test(`${entry} needs no npm package`, () => {

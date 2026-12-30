@@ -952,6 +952,111 @@ fn hello_uses_javascript_defaults() {
 }
 
 #[test]
+fn update_progress_is_normalized_from_hello_and_stream_messages() {
+    let now = 50.0;
+    let hello = |message: Value| match StreamMessage::from_value(&message, now) {
+        Some(StreamMessage::Hello(hello)) => hello,
+        other => panic!("expected hello, got {other:?}"),
+    };
+    assert!(hello(json!({"type": "hello"})).update_progress.is_none());
+    assert!(
+        hello(json!({"type": "hello", "updateProgress": null}))
+            .update_progress
+            .is_none()
+    );
+    assert_eq!(
+        hello(json!({"type": "hello", "updateProgress": {"stage": "  Downloading  ", "percent": 42.6}}))
+            .update_progress,
+        Some(UpdateProgress {
+            stage: "Downloading".to_owned(),
+            percent: Some(43),
+        })
+    );
+    for progress in [
+        json!(null),
+        json!("bad"),
+        json!({}),
+        json!({"stage": ""}),
+        json!({"stage": "   "}),
+        json!({"stage": 5}),
+        json!({"stage": null}),
+    ] {
+        let message = json!({"type": "hello", "updateProgress": progress.clone()});
+        assert!(
+            hello(message).update_progress.is_none(),
+            "hello progress {progress}"
+        );
+    }
+
+    let stream_progress = |message: Value| match StreamMessage::from_value(&message, now) {
+        Some(StreamMessage::UpdateProgress(progress)) => progress,
+        other => panic!("expected updateProgress, got {other:?}"),
+    };
+    match parsed(
+        r#"{"type":"updateProgress","progress":{"stage":"Downloading…","percent":12}}"#,
+        now,
+    ) {
+        StreamMessage::UpdateProgress(progress) => assert_eq!(
+            progress,
+            Some(UpdateProgress {
+                stage: "Downloading…".to_owned(),
+                percent: Some(12),
+            })
+        ),
+        other => panic!("expected updateProgress, got {other:?}"),
+    }
+    assert_eq!(
+        stream_progress(
+            json!({"type": "updateProgress", "progress": {"stage": "Installing", "percent": -5}})
+        ),
+        Some(UpdateProgress {
+            stage: "Installing".to_owned(),
+            percent: Some(0),
+        })
+    );
+    assert_eq!(
+        stream_progress(
+            json!({"type": "updateProgress", "progress": {"stage": "Installing", "percent": 150}})
+        ),
+        Some(UpdateProgress {
+            stage: "Installing".to_owned(),
+            percent: Some(100),
+        })
+    );
+    assert_eq!(
+        stream_progress(
+            json!({"type": "updateProgress", "progress": {"stage": "Working", "percent": "50"}})
+        ),
+        Some(UpdateProgress {
+            stage: "Working".to_owned(),
+            percent: None,
+        })
+    );
+    assert_eq!(
+        stream_progress(
+            json!({"type": "updateProgress", "progress": {"stage": "Working", "percent": null}})
+        ),
+        Some(UpdateProgress {
+            stage: "Working".to_owned(),
+            percent: None,
+        })
+    );
+    for message in [
+        json!({"type": "updateProgress"}),
+        json!({"type": "updateProgress", "progress": null}),
+        json!({"type": "updateProgress", "progress": []}),
+        json!({"type": "updateProgress", "progress": {"stage": "   ", "percent": 50}}),
+        json!({"type": "updateProgress", "progress": {"stage": 5, "percent": 50}}),
+    ] {
+        assert_eq!(
+            stream_progress(message.clone()),
+            None,
+            "stream progress {message}"
+        );
+    }
+}
+
+#[test]
 fn harnesses_and_drop_filter_strings() {
     let now = 50.0;
     assert_eq!(

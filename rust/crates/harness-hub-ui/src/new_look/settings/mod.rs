@@ -9,9 +9,10 @@ use super::controls::{Button, HEIGHT as CONTROL_HEIGHT, list, on_off};
 use super::icon;
 use super::page;
 use super::paint_text;
+use super::sidebar::{UPDATE_PROGRESS_HEIGHT, paint_update_progress, progress_label};
 use super::theme::{Icon, Look, STRONG, TEXT, TextKind, layout};
 use eframe::egui::{Color32, CursorIcon, Galley, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
-use hub_protocol::{HubSettings, UpdateStatus};
+use hub_protocol::{HubSettings, UpdateProgress, UpdateStatus};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -47,6 +48,8 @@ pub(crate) struct Facts<'a> {
     /// The version of the hub that runs.
     pub version: &'a str,
     pub update: Option<&'a UpdateStatus>,
+    /// Live update progress while Agent Hub is updating.
+    pub update_progress: Option<UpdateProgress>,
     /// What the last look at the connected agent apps found.
     pub agent_apps: &'a str,
     /// "check", "update" or "restart" while the hub does that.
@@ -90,7 +93,13 @@ fn show_sections(ui: &mut Ui, look: &Look, facts: &Facts<'_>, page_width: f32) -
     let rows = model::update_rows(facts.update, facts.version, facts.agent_apps, facts.busy);
     let next = ui
         .push_id("row agent hub", |ui| {
-            show_agent_hub(ui, look, &rows.agent_hub, page_width)
+            show_agent_hub(
+                ui,
+                look,
+                &rows.agent_hub,
+                facts.update_progress.as_ref(),
+                page_width,
+            )
         })
         .inner;
     choose(&mut action, next);
@@ -373,19 +382,28 @@ fn show_button(
     button.show_at(&mut child, look, place.min).clicked()
 }
 
-fn show_agent_hub(ui: &mut Ui, look: &Look, row: &model::AgentHubRow, page_width: f32) -> Action {
+fn show_agent_hub(
+    ui: &mut Ui,
+    look: &Look,
+    row: &model::AgentHubRow,
+    update_progress: Option<&UpdateProgress>,
+    page_width: f32,
+) -> Action {
     let (kind, color, symbol) = status_style(look, row.state);
+    let live_status = update_progress.map(progress_label);
     let copy = CopyText {
         label: row.label,
         hint: &row.hint,
         status: Some(StatusText {
-            text: &row.status,
+            text: live_status.as_deref().unwrap_or(&row.status),
             kind,
             color,
             symbol,
         }),
     };
-    let control_height = if row.update.is_some() {
+    let control_height = if update_progress.is_some() {
+        UPDATE_PROGRESS_HEIGHT + STACK_GAP + CONTROL_HEIGHT
+    } else if row.update.is_some() {
         2.0 * CONTROL_HEIGHT + STACK_GAP
     } else {
         CONTROL_HEIGHT
@@ -402,7 +420,14 @@ fn show_agent_hub(ui: &mut Ui, look: &Look, row: &model::AgentHubRow, page_width
     let control = start.control;
     let mut action = Action::None;
     let mut top = control.top();
-    if let Some(update) = &row.update {
+    if let Some(progress) = update_progress {
+        let place = Rect::from_min_size(
+            pos2(control.left(), top),
+            vec2(control.width(), UPDATE_PROGRESS_HEIGHT),
+        );
+        paint_update_progress(ui, look, place, progress);
+        top += UPDATE_PROGRESS_HEIGHT + STACK_GAP;
+    } else if let Some(update) = &row.update {
         let button = Button::main(&update.text)
             .with_icon(icon::UPDATE)
             .wide(control.width())
