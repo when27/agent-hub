@@ -735,6 +735,11 @@ again at every prompt, stay open without harnesses, or stay on top (Windows). Th
 the small map and which helpers are shown. These choices are kept in `local/harness-hub.json`. To turn the window off
 completely, set `"enabled": false` in the [`harnessHub`](configuration.md) setting and restart your apps.
 
+On Windows, the native Harness Hub and Agent Hub Manager windows hide the system title bar and place Minimize,
+Maximize/Restore and Close on the right of the top bar. Drag any empty header space, page title or brand area to move
+the window, double-click it to maximize or restore, and drag any edge or corner to resize. Closing a maximized or
+fullscreen window remembers your last normal window size for the next launch.
+
 ### How it works
 
 - The [lifecycle hooks](skills.md) tell the window when you send a prompt and when a turn ends. They give up after less than a

@@ -1744,7 +1744,10 @@ pub(super) fn observed_bounds(
     viewport: &egui::ViewportInfo,
     last_normal: &mut Option<WindowBounds>,
 ) -> Option<WindowBounds> {
-    if viewport.minimized == Some(true) {
+    if viewport.minimized == Some(true)
+        || viewport.maximized == Some(true)
+        || viewport.fullscreen == Some(true)
+    {
         return *last_normal;
     }
     let outer = viewport.outer_rect?;
@@ -1754,8 +1757,6 @@ pub(super) fn observed_bounds(
         f64::from(outer.width()),
         f64::from(outer.height()),
     )?;
-    if viewport.maximized != Some(true) {
-        *last_normal = Some(bounds);
-    }
+    *last_normal = Some(bounds);
     Some(bounds)
 }

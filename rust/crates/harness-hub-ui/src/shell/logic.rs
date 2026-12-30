@@ -338,8 +338,8 @@ pub enum BoundsOutcome {
 }
 
 /// Reports the window bounds one second after they last changed and only when they differ from the
-/// last report. A minimized window passes its last normal bounds, if there was one, and a
-/// maximized window passes its maximized bounds.
+/// last report. A minimized, maximized or fullscreen window keeps its last normal bounds so
+/// reopening restores a normal window instead of a full-monitor rectangle.
 #[derive(Debug, Default)]
 pub struct BoundsReporter {
     pending: Option<WindowBounds>,

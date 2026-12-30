@@ -960,7 +960,7 @@ fn missing_viewport_observations_delay_pending_reports() {
 }
 
 #[test]
-fn observed_bounds_keep_normal_bounds_while_minimized_and_follow_maximize() {
+fn observed_bounds_keep_normal_bounds_while_minimized_maximized_or_fullscreen() {
     let mut last_normal = None;
     let normal = egui::ViewportInfo {
         outer_rect: Some(egui::Rect::from_min_size(
@@ -999,12 +999,23 @@ fn observed_bounds_keep_normal_bounds_while_minimized_and_follow_maximize() {
     };
     assert_eq!(
         app::observed_bounds(&maximized, &mut last_normal),
-        Some(bounds(0.0, 0.0, 1600.0, 900.0))
+        Some(bounds(10.0, 20.0, 800.0, 600.0)),
+        "maximizing must keep the last normal bounds"
     );
     assert_eq!(last_normal, Some(bounds(10.0, 20.0, 800.0, 600.0)));
+
+    let fullscreen = egui::ViewportInfo {
+        fullscreen: Some(true),
+        outer_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1920.0, 1080.0),
+        )),
+        ..Default::default()
+    };
     assert_eq!(
-        app::observed_bounds(&minimized, &mut last_normal),
-        Some(bounds(10.0, 20.0, 800.0, 600.0))
+        app::observed_bounds(&fullscreen, &mut last_normal),
+        Some(bounds(10.0, 20.0, 800.0, 600.0)),
+        "fullscreen must keep the last normal bounds"
     );
 }
 

@@ -529,6 +529,11 @@ a restart or update, so saves arrive in the order the user made them and are not
 On Windows the window tries Vulkan, then Direct3D 12, then OpenGL, because Vulkan started faster and used less memory
 where it was measured. `WGPU_BACKEND` (for example `dx12`) picks one and turns the other attempts off.
 
+On Windows both Harness Hub and Agent Hub Manager run frameless (`with_decorations(false)`), with shared caption
+buttons, header drag/double-click and 8-way edge resizing in `rust/crates/harness-hub-ui/src/new_look/window_chrome.rs`.
+Saved window bounds (`observed_bounds` in `shell/app.rs`) keep the last normal rectangle while minimized, maximized or
+fullscreen.
+
 ### How the window looks
 
 The page and the native window look like the team screen of a game: warm, calm, and every helper has a badge you know at a glance.

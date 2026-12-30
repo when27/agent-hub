@@ -268,6 +268,8 @@ pub(crate) fn window_builder(
         .with_title(title)
         .with_icon(window_icon())
         .with_app_id(app_id)
+        .with_decorations(!new_look::window_chrome::uses_custom_chrome())
+        .with_resizable(true)
         .with_min_inner_size(egui::vec2(min.0, min.1))
         .with_inner_size(egui::vec2(inner.0, inner.1))
 }

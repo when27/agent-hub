@@ -146,6 +146,7 @@ fn render_top(
         TopBar {
             title: spec.title,
             is_canvas: spec.is_canvas,
+            can_refresh: true,
             has_sidebar_button: spec.has_sidebar_button,
             preset: spec.preset,
             templates: None,
@@ -340,6 +341,67 @@ fn top_bar_words_disappear_at_the_limits() {
     sidebar.has_sidebar_button = true;
     let (_, with_sidebar) = render_top(&ctx, 900.0, 1200.0, sidebar, vec![]);
     assert!(with_sidebar.shows(icon::SIDEBAR.glyph));
+}
+
+#[test]
+fn hidden_sidebar_button_stays_visible_at_532_with_custom_chrome() {
+    let ctx = context(egui::Theme::Dark);
+    ctx.enable_accesskit();
+    // A 532px window with 132px captions leaves a 400px top bar.
+    let mut spec = TopSpec::canvas();
+    spec.has_sidebar_button = true;
+    let (_, texts) = render_top(&ctx, 400.0, 532.0, spec, vec![]);
+    assert!(
+        texts.shows(icon::SIDEBAR.glyph),
+        "Show sidebar was displaced: {:?}",
+        texts.visible()
+    );
+    assert!(
+        texts
+            .nodes
+            .iter()
+            .any(|(role, label)| *role == egui::Role::Button && label == "Show sidebar"),
+        "missing the accessible Show sidebar button: {:?}",
+        texts.nodes
+    );
+    let (action, _) = render_top(
+        &ctx,
+        400.0,
+        532.0,
+        spec,
+        click(texts.place(icon::SIDEBAR.glyph)),
+    );
+    assert_eq!(action, Some(Action::ShowSidebar));
+}
+
+#[test]
+fn offline_warning_stays_visible_in_an_ultra_narrow_canvas_bar() {
+    let ctx = context(egui::Theme::Dark);
+    let mut spec = TopSpec::canvas();
+    spec.note = Some(OFFLINE_NOTE);
+    // A 480px window with the expanded sidebar and 132px captions leaves a 124px top bar.
+    let (_, texts) = render_top(&ctx, 124.0, 480.0, spec, vec![]);
+    let visible = texts.visible();
+    for (index, (one, a)) in visible.iter().enumerate() {
+        for (other, b) in &visible[index + 1..] {
+            let overlap = a.intersect(*b);
+            assert!(
+                !overlap.is_positive(),
+                "{one:?} at {a:?} overlaps {other:?} at {b:?}"
+            );
+        }
+    }
+    assert_inside_with_padding(&texts, 124.0, TOP_HEIGHT, 10.0);
+    assert!(
+        texts.shows("Medium"),
+        "the preset is missing: {:?}",
+        texts.visible()
+    );
+    assert!(
+        texts.shows(icon::REFRESH.glyph),
+        "the offline warning icon is missing: {:?}",
+        texts.visible()
+    );
 }
 
 #[test]

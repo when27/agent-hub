@@ -71,6 +71,40 @@ fn run_app_frame_of_height(
     })
 }
 
+fn chrome_viewport_commands(output: &egui::FullOutput) -> Vec<egui::ViewportCommand> {
+    output
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|out| {
+            out.commands
+                .iter()
+                .filter(|command| {
+                    matches!(
+                        command,
+                        egui::ViewportCommand::StartDrag | egui::ViewportCommand::BeginResize(_)
+                    )
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn press_for_chrome_commands(
+    window: &mut Window,
+    ctx: &egui::Context,
+    time: &mut f64,
+    pos: egui::Pos2,
+) -> Vec<egui::ViewportCommand> {
+    next_frame(window, ctx, time, vec![egui::Event::PointerMoved(pos)])
+        .drop_without_applying_deltas();
+    let output = next_frame(window, ctx, time, vec![pointer_button(pos, true)]);
+    let commands = chrome_viewport_commands(&output);
+    output.drop_without_applying_deltas();
+    next_frame(window, ctx, time, vec![pointer_button(pos, false)]).drop_without_applying_deltas();
+    commands
+}
+
 fn program_menu_app() -> (Window, TestCommands) {
     let (handle, mut commands) = crate::client::test_handle();
     let mut window = Window::new(ShellApp::new(handle, None, None, false));
@@ -2016,4 +2050,73 @@ fn the_keys_for_the_next_helper_bring_back_its_closed_card() {
         assert_eq!(window.app.test_selected(), Some(selected));
         assert!(window.app.test_node_rect("call:c2").is_some());
     }
+}
+
+#[test]
+fn canvas_menu_blocks_window_chrome_drag_and_resize() {
+    let (mut window, _commands) = menu_app();
+    let ctx = context(egui::Theme::Light);
+    super::window_chrome::set_enabled(&ctx, true);
+    let mut time = 0.0;
+    for _ in 0..3 {
+        next_frame(&mut window, &ctx, &mut time, Vec::new()).drop_without_applying_deltas();
+    }
+    let title = frame_text_centers(&mut window, &ctx, &mut time)
+        .into_iter()
+        .find(|(text, pos)| text == "Canvas" && pos.y < super::bars::TOP_HEIGHT)
+        .map(|(_, pos)| pos)
+        .expect("top bar title");
+    let edge = egui::pos2(500.0, 2.0);
+
+    // Without an open menu the same presses reach the custom chrome.
+    assert_eq!(
+        press_for_chrome_commands(&mut window, &ctx, &mut time, title),
+        vec![egui::ViewportCommand::StartDrag]
+    );
+    time += 1.0;
+    assert_eq!(
+        press_for_chrome_commands(&mut window, &ctx, &mut time, edge),
+        vec![egui::ViewportCommand::BeginResize(
+            egui::ResizeDirection::North
+        )]
+    );
+    time += 1.0;
+
+    // An open Canvas context menu blocks both header dragging and edge resizing.
+    let mut press_while_menu_open = |pos: egui::Pos2, what: &str| {
+        right_click_at(&mut window, &ctx, &mut time, egui::pos2(276.0, 300.0));
+        assert!(window.app.canvas.menu_open());
+        next_frame(
+            &mut window,
+            &ctx,
+            &mut time,
+            vec![egui::Event::PointerMoved(pos)],
+        )
+        .drop_without_applying_deltas();
+        let output = next_frame(
+            &mut window,
+            &ctx,
+            &mut time,
+            vec![pointer_button(pos, true)],
+        );
+        let commands = chrome_viewport_commands(&output);
+        assert!(
+            window.app.canvas.menu_open(),
+            "the menu stays open while the pointer is pressed"
+        );
+        output.drop_without_applying_deltas();
+        assert!(
+            commands.is_empty(),
+            "the menu must block {what}: {commands:?}"
+        );
+        next_frame(
+            &mut window,
+            &ctx,
+            &mut time,
+            vec![pointer_button(pos, false)],
+        )
+        .drop_without_applying_deltas();
+    };
+    press_while_menu_open(title, "drag");
+    press_while_menu_open(edge, "resize");
 }

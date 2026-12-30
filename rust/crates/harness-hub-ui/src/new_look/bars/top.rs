@@ -9,7 +9,7 @@ use super::super::{icon, paint_text};
 use super::{Action, BUTTON_GAP, NARROW_BAR, paint_edge, side_of};
 use crate::shell::app::OFFLINE_NOTE;
 use eframe::egui::{
-    Align, Layout, Response, Role, Sense, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    Align, Layout, Rect, Response, Role, Sense, Stroke, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use hub_protocol::{PresetId, ShowMode};
 
@@ -77,6 +77,8 @@ pub struct TopBar<'a> {
     pub title: &'a str,
     /// The canvas has controls of its own, the other pages only have the preset.
     pub is_canvas: bool,
+    /// Whether the current page supports refreshing from the top bar.
+    pub can_refresh: bool,
     /// While the sidebar is folded or hidden; the full one has its own button.
     pub has_sidebar_button: bool,
     pub preset: Option<PresetId>,
@@ -90,12 +92,23 @@ pub struct TopBar<'a> {
 }
 
 impl TopBar<'_> {
+    #[cfg(test)]
     pub fn show(&self, ui: &mut Ui, look: &Look) -> Option<Action> {
+        self.show_with_drag(ui, look).0
+    }
+
+    /// Shows the top bar and returns the chosen action together with the empty/title region that
+    /// can drag the window when custom chrome is active.
+    pub fn show_with_drag(&self, ui: &mut Ui, look: &Look) -> (Option<Action>, Rect) {
         let bar = ui.max_rect();
         let width = bar.width().max(0.0);
         paint_edge(ui, look, bar, true);
+        if width < 1.0 {
+            return (None, Rect::NOTHING);
+        }
         let is_narrow = width < NARROW_BAR;
         let pad = side_of(width);
+        let usable = (width - 2.0 * pad).max(0.0);
         let gap = if is_narrow { GAP_NARROW } else { GAP };
         let shape = fit(width, self.window_width);
 
@@ -105,7 +118,7 @@ impl TopBar<'_> {
             shape.page_preset_switch
         };
         let templates_button = Button::plain("Templates").opening_list();
-        let preset_w = if let Some((templates, _)) = self.templates {
+        let raw_preset_w = if let Some((templates, _)) = self.templates {
             match templates {
                 [] => 0.0,
                 _ => templates_button.size(ui).x,
@@ -115,52 +128,164 @@ impl TopBar<'_> {
         } else {
             PRESET_LIST_WIDTH
         };
-        let show_is_switch = shape.show_switch;
-        let show_w = if show_is_switch {
-            switch_width(ui, &SHOW_CHOICES)
-        } else {
-            SHOW_LIST_WIDTH
+        let mut show_is_switch = shape.show_switch;
+        let raw_show_w = |as_switch| {
+            if as_switch {
+                switch_width(ui, &SHOW_CHOICES)
+            } else {
+                SHOW_LIST_WIDTH
+            }
         };
-        let shows_buttons = self.is_canvas && shape.buttons;
-        let buttons_w = if shows_buttons {
+        let mut shows_buttons = self.is_canvas && shape.buttons;
+        let mut buttons_w = if shows_buttons {
             buttons_width(ui, shape.words)
         } else {
             0.0
         };
-        let shows_zoom = self.is_canvas && shape.zoom;
-        let zoom_w = if shows_zoom {
+        let mut shows_zoom = self.is_canvas && shape.zoom;
+        let mut zoom_w = if shows_zoom {
             2.0 * HEIGHT + reset_button(LONGEST_ZOOM).size(ui).x
         } else {
             0.0
         };
 
-        let mut base_right_w = preset_w;
-        if self.is_canvas {
-            if base_right_w > 0.0 {
-                base_right_w += gap;
-            }
-            base_right_w += show_w;
-            if shows_buttons {
-                base_right_w += gap + buttons_w;
-            }
-            if shows_zoom {
-                base_right_w += gap + zoom_w;
-            }
+        // In ultra-narrow bars (e.g. a 480px frameless window with an expanded sidebar), drop the
+        // show dropdown before letting the right group overflow past the left padding, and keep
+        // room for an active warning/status note when the bar is too narrow for both lists.
+        let note = self.note.filter(|note| !note.is_empty());
+        let mut show_w = raw_show_w(show_is_switch);
+        let shows_show = self.is_canvas
+            && (shows_buttons || shows_zoom || raw_preset_w + gap + show_w <= usable);
+        let shows_preset = raw_preset_w > 0.0 && usable >= 48.0;
+        let preset_w = if !shows_preset {
+            0.0
+        } else if self.templates.is_none() && !preset_is_switch && !shows_show {
+            let note_min = if note.is_some() {
+                NOTE_MIN_ROOM + gap
+            } else {
+                0.0
+            };
+            let cap = (usable - note_min).max(48.0).min(usable);
+            raw_preset_w.min(cap)
+        } else {
+            raw_preset_w
+        };
+        if !shows_show {
+            show_w = 0.0;
         }
-        let refresh_gap = if base_right_w > 0.0 { gap } else { 0.0 };
-        let note_reserve = if self.note.is_some() {
-            gap + NOTE_FULL_ROOM
+        let sidebar_reserve = if self.has_sidebar_button {
+            HEIGHT + gap
         } else {
             0.0
         };
-        let shows_refresh = width - 2.0 * pad >= base_right_w + HEIGHT + refresh_gap + note_reserve;
-        let right_w = if shows_refresh {
-            HEIGHT + refresh_gap + base_right_w
-        } else {
-            base_right_w
+
+        let compute_right = |preset_w: f32, show_w: f32, buttons_w: f32, zoom_w: f32| {
+            let mut base = 0.0;
+            for group_w in [preset_w, show_w, buttons_w, zoom_w] {
+                if group_w > 0.0 {
+                    if base > 0.0 {
+                        base += gap;
+                    }
+                    base += group_w;
+                }
+            }
+            let refresh_gap = if base > 0.0 { gap } else { 0.0 };
+            let note_reserve = if self.note.is_some() {
+                gap + NOTE_FULL_ROOM
+            } else {
+                0.0
+            };
+            let shows_refresh = self.can_refresh
+                && usable >= base + HEIGHT + refresh_gap + note_reserve + sidebar_reserve;
+            let right_w = if shows_refresh {
+                HEIGHT + refresh_gap + base
+            } else {
+                base
+            };
+            (shows_refresh, right_w)
         };
+
+        // Never let optional Canvas controls crowd out the button that reopens a hidden sidebar.
+        if self.has_sidebar_button {
+            if compute_right(preset_w, show_w, buttons_w, zoom_w).1 + sidebar_reserve > usable
+                && shows_zoom
+            {
+                shows_zoom = false;
+                zoom_w = 0.0;
+            }
+            if compute_right(preset_w, show_w, buttons_w, zoom_w).1 + sidebar_reserve > usable
+                && shows_buttons
+            {
+                shows_buttons = false;
+                buttons_w = 0.0;
+            }
+        }
+
+        let mut title_shown = !self.is_canvas || shape.title;
+        let (mut shows_refresh, mut right_w) = compute_right(preset_w, show_w, buttons_w, zoom_w);
+
+        // When a status note or connection warning is active on Canvas, let secondary chrome give
+        // way before the message is crushed by the integrated window controls.
+        if self.is_canvas
+            && shape.title
+            && let Some(note) = note
+        {
+            let icon_w = if note == OFFLINE_NOTE {
+                NOTE_ICON + NOTE_GAP
+            } else {
+                0.0
+            };
+            let note_needed = icon_w
+                + layout(ui.painter(), note, SMALL, look.fg2, f32::INFINITY, 1)
+                    .size()
+                    .x;
+            let title_w = if self.title.is_empty() {
+                0.0
+            } else {
+                layout(
+                    ui.painter(),
+                    self.title,
+                    PAGE_TITLE,
+                    look.fg,
+                    f32::INFINITY,
+                    1,
+                )
+                .size()
+                .x
+            };
+            let note_room = |title_shown: bool, right_w: f32| {
+                let left_used = sidebar_reserve
+                    + if title_shown && title_w > 0.0 {
+                        title_w + gap
+                    } else {
+                        0.0
+                    };
+                usable - left_used - right_w - gap
+            };
+            if note_room(title_shown, right_w) < note_needed {
+                title_shown = false;
+            }
+            if note_room(title_shown, right_w) < note_needed && show_is_switch {
+                show_is_switch = false;
+                show_w = raw_show_w(false);
+                (shows_refresh, right_w) = compute_right(preset_w, show_w, buttons_w, zoom_w);
+            }
+            if note_room(title_shown, right_w) < note_needed && shows_zoom {
+                shows_zoom = false;
+                zoom_w = 0.0;
+                (shows_refresh, right_w) = compute_right(preset_w, show_w, buttons_w, zoom_w);
+            }
+            if note_room(title_shown, right_w) < note_needed && shows_buttons {
+                shows_buttons = false;
+                buttons_w = 0.0;
+                (shows_refresh, right_w) = compute_right(preset_w, show_w, buttons_w, zoom_w);
+            }
+        }
+
         let right_end = (bar.right() - pad).round();
-        let right_start = (right_end - right_w).round();
+        let right_start = (right_end - right_w)
+            .round()
+            .max((bar.left() + pad).round());
 
         let mut action = None;
         let mut bar_ui = ui.new_child(
@@ -175,17 +300,16 @@ impl TopBar<'_> {
 
         // At the narrowest widths the sidebar button makes way for the preset and show controls.
         let sidebar_fits = bar.left() + pad + HEIGHT + gap <= right_start;
+        let mut drag_left = bar.left();
         if self.has_sidebar_button && sidebar_fits {
-            let clicked = Button::icon(icon::SIDEBAR, "Show sidebar")
-                .show(&mut bar_ui, look)
-                .clicked();
-            if clicked {
+            let response = Button::icon(icon::SIDEBAR, "Show sidebar").show(&mut bar_ui, look);
+            drag_left = (response.rect.right() + 4.0).min(right_start);
+            if response.clicked() {
                 action = Some(Action::ShowSidebar);
             }
             bar_ui.add_space(gap);
         }
 
-        let title_shown = !self.is_canvas || shape.title;
         let mut has_title = false;
         if title_shown && !self.title.is_empty() {
             let cursor = bar_ui.cursor().min.x;
@@ -214,7 +338,7 @@ impl TopBar<'_> {
             bar_ui.add_space(gap);
         }
 
-        if let Some(note) = self.note.filter(|note| !note.is_empty()) {
+        if let Some(note) = note {
             let cursor = bar_ui.cursor().min.x;
             let room = (right_start - gap - cursor).max(0.0);
             if room >= NOTE_MIN_ROOM {
@@ -251,10 +375,8 @@ impl TopBar<'_> {
             }
         }
 
-        let right_rect = eframe::egui::Rect::from_min_max(
-            pos2(right_start, bar.top()),
-            pos2(right_end, bar.bottom()),
-        );
+        let right_rect =
+            Rect::from_min_max(pos2(right_start, bar.top()), pos2(right_end, bar.bottom()));
         let mut right_ui = bar_ui.new_child(
             UiBuilder::new()
                 .id_salt("right")
@@ -271,41 +393,45 @@ impl TopBar<'_> {
             {
                 action = Some(Action::Refresh);
             }
-            if base_right_w > 0.0 {
+            if right_w > HEIGHT {
                 right_ui.add_space(gap);
             }
         }
 
-        let preset_chosen = place_of(&PRESETS, &self.preset);
-        let picked = if let Some((templates, in_use)) = self.templates {
-            show_templates(&mut right_ui, look, templates_button, templates, in_use)
-        } else if preset_is_switch {
-            switch(
-                &mut right_ui,
-                look,
-                "Preset",
-                &PRESET_CHOICES,
-                preset_chosen,
-                SwitchKind::Main,
-            )
-            .map(|index| Action::Preset(PRESETS[index]))
-        } else {
-            list(
-                &mut right_ui,
-                look,
-                "Preset",
-                &PRESET_CHOICES,
-                preset_chosen,
-                PRESET_LIST_WIDTH,
-            )
-            .map(|index| Action::Preset(PRESETS[index]))
-        };
-        if let Some(picked) = picked {
-            action = Some(picked);
+        if shows_preset {
+            let preset_chosen = place_of(&PRESETS, &self.preset);
+            let picked = if let Some((templates, in_use)) = self.templates {
+                show_templates(&mut right_ui, look, templates_button, templates, in_use)
+            } else if preset_is_switch {
+                switch(
+                    &mut right_ui,
+                    look,
+                    "Preset",
+                    &PRESET_CHOICES,
+                    preset_chosen,
+                    SwitchKind::Main,
+                )
+                .map(|index| Action::Preset(PRESETS[index]))
+            } else {
+                list(
+                    &mut right_ui,
+                    look,
+                    "Preset",
+                    &PRESET_CHOICES,
+                    preset_chosen,
+                    preset_w,
+                )
+                .map(|index| Action::Preset(PRESETS[index]))
+            };
+            if let Some(picked) = picked {
+                action = Some(picked);
+            }
         }
 
-        if self.is_canvas {
-            right_ui.add_space(gap);
+        if shows_show {
+            if shows_preset {
+                right_ui.add_space(gap);
+            }
             let show_chosen = place_of(&SHOWS, &self.show);
             let picked = if show_is_switch {
                 switch(
@@ -324,39 +450,62 @@ impl TopBar<'_> {
                     "Which helpers to show",
                     &SHOW_CHOICES,
                     show_chosen,
-                    SHOW_LIST_WIDTH,
+                    show_w,
                 )
                 .map(|index| Action::Show(SHOWS[index]))
             };
             if let Some(picked) = picked {
                 action = Some(picked);
             }
-            if shows_buttons {
-                right_ui.add_space(gap);
-                if let Some(picked) = show_buttons(&mut right_ui, look, shape.words) {
-                    action = Some(picked);
-                }
-            }
-            if shows_zoom {
-                right_ui.add_space(gap);
-                if Button::icon(icon::MINUS, "Zoom out")
-                    .show(&mut right_ui, look)
-                    .clicked()
-                {
-                    action = Some(Action::ZoomOut);
-                }
-                if show_reset(&mut right_ui, look, self.zoom_percent).clicked() {
-                    action = Some(Action::ResetZoom);
-                }
-                if Button::icon(icon::PLUS, "Zoom in")
-                    .show(&mut right_ui, look)
-                    .clicked()
-                {
-                    action = Some(Action::ZoomIn);
-                }
+        }
+
+        if shows_buttons {
+            add_group_gap(&mut right_ui, look, gap, !is_narrow);
+            if let Some(picked) = show_buttons(&mut right_ui, look, shape.words) {
+                action = Some(picked);
             }
         }
-        action
+        if shows_zoom {
+            add_group_gap(&mut right_ui, look, gap, !is_narrow);
+            if Button::icon(icon::MINUS, "Zoom out")
+                .show(&mut right_ui, look)
+                .clicked()
+            {
+                action = Some(Action::ZoomOut);
+            }
+            if show_reset(&mut right_ui, look, self.zoom_percent).clicked() {
+                action = Some(Action::ResetZoom);
+            }
+            if Button::icon(icon::PLUS, "Zoom in")
+                .show(&mut right_ui, look)
+                .clicked()
+            {
+                action = Some(Action::ZoomIn);
+            }
+        }
+
+        let drag_right = if right_w > 0.0 {
+            (right_start - 4.0).max(drag_left)
+        } else {
+            bar.right()
+        };
+        let drag_rect =
+            Rect::from_min_max(pos2(drag_left, bar.top()), pos2(drag_right, bar.bottom()));
+        (action, drag_rect)
+    }
+}
+
+/// Adds spacing between toolbar groups and paints a subtle centered vertical rule when wide.
+fn add_group_gap(ui: &mut Ui, look: &Look, gap: f32, with_rule: bool) {
+    let (_, slot) = ui.allocate_space(vec2(gap, HEIGHT));
+    if with_rule {
+        let x = ui.painter().round_to_pixel_center(slot.center().x);
+        let half = 9.0;
+        let mid = slot.center().y;
+        ui.painter().line_segment(
+            [pos2(x, mid - half), pos2(x, mid + half)],
+            Stroke::new(1.0, look.line),
+        );
     }
 }
 

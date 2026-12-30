@@ -95,10 +95,11 @@ struct BoxLayout {
 }
 
 impl Sidebar<'_> {
-    pub fn show(&self, ui: &mut Ui, look: &Look) -> Option<Action> {
+    pub fn show(&self, ui: &mut Ui, look: &Look) -> (Option<Action>, Rect) {
         let area = ui.max_rect();
         paint_edge(ui, area, look);
-        let folded = paint_mark(ui, look, area).then_some(Action::Fold(Mode::Icons));
+        let (folded, drag_rect) = paint_mark(ui, look, area);
+        let folded = folded.then_some(Action::Fold(Mode::Icons));
         let opened = show_pages(ui, look, area, self.view, false);
 
         let chats_heading_top = pages_bottom(area) + PAGES_GAP;
@@ -114,15 +115,20 @@ impl Sidebar<'_> {
             pos2(area.right(), list_bottom),
         );
         let selected = show_chats(ui, look, self.teams, area, list, self.selected);
-        folded.or(opened).or(asked).or(selected.map(Action::Select))
+        (
+            folded.or(opened).or(asked).or(selected.map(Action::Select)),
+            drag_rect,
+        )
     }
 
     /// The same in a narrow strip: icons with tooltips.
-    pub fn show_folded(&self, ui: &mut Ui, look: &Look) -> Option<Action> {
+    pub fn show_folded(&self, ui: &mut Ui, look: &Look) -> (Option<Action>, Rect) {
         let area = ui.max_rect();
         paint_edge(ui, area, look);
         let middle = (area.left() + (area.width() - 1.0) / 2.0).round();
         paint_mark_badge(ui, look, pos2(middle, area.top() + MARK_HEIGHT / 2.0));
+        let drag_rect =
+            Rect::from_min_max(area.min, pos2(area.right() - 1.0, area.top() + MARK_HEIGHT));
         let opened = show_pages(ui, look, area, self.view, true);
 
         // In the lowest window the two buttons need all the room below the pages.
@@ -148,10 +154,13 @@ impl Sidebar<'_> {
             pos2(area.right() - 1.0, lower_top - HEADING_GAP),
         );
         let selected = self.show_folded_chats(ui, look, list);
-        opened
-            .or(hidden)
-            .or(updated)
-            .or(selected.map(Action::Select))
+        (
+            opened
+                .or(hidden)
+                .or(updated)
+                .or(selected.map(Action::Select)),
+            drag_rect,
+        )
     }
 
     /// Each chat as the badge of its architect with the state in the corner.
@@ -294,12 +303,35 @@ fn page_row_height(area: Rect) -> f32 {
 }
 
 fn paint_edge(ui: &Ui, area: Rect, look: &Look) {
-    let edge = Rect::from_min_max(
-        pos2(area.right() - 1.0, area.top()),
-        pos2(area.right(), area.bottom()),
+    let header_bottom = (area.top() + MARK_HEIGHT).min(area.bottom());
+    // Continuous horizontal header rule matching the 52-point top bar.
+    let bar_rule = Rect::from_min_max(
+        pos2(area.left(), header_bottom - 1.0),
+        pos2(area.right(), header_bottom),
     );
     ui.painter()
-        .rect_filled(edge, CornerRadius::ZERO, look.line);
+        .rect_filled(bar_rule, CornerRadius::ZERO, look.line);
+    // Soft centered vertical hairline inside the header row so brand and toolbar feel unified.
+    let middle_y = area.top() + MARK_HEIGHT / 2.0;
+    let divider_half = 10.0;
+    let header_divider = Rect::from_min_max(
+        pos2(
+            area.right() - 1.0,
+            (middle_y - divider_half).max(area.top()),
+        ),
+        pos2(area.right(), (middle_y + divider_half).min(header_bottom)),
+    );
+    ui.painter()
+        .rect_filled(header_divider, CornerRadius::ZERO, look.line);
+    // Full vertical sidebar border below the header row.
+    if area.bottom() > header_bottom {
+        let edge = Rect::from_min_max(
+            pos2(area.right() - 1.0, header_bottom),
+            pos2(area.right(), area.bottom()),
+        );
+        ui.painter()
+            .rect_filled(edge, CornerRadius::ZERO, look.line);
+    }
 }
 
 fn paint_mark_badge(ui: &Ui, look: &Look, center: egui::Pos2) {
@@ -313,8 +345,9 @@ fn paint_mark_badge(ui: &Ui, look: &Look, center: egui::Pos2) {
     );
 }
 
-/// The mark, the name and the button that folds the sidebar. Returns whether that was pressed.
-fn paint_mark(ui: &mut Ui, look: &Look, area: Rect) -> bool {
+/// The mark, the name and the button that folds the sidebar. Returns whether the fold button was
+/// pressed and the draggable brand area to its left.
+fn paint_mark(ui: &mut Ui, look: &Look, area: Rect) -> (bool, Rect) {
     let middle_y = area.top() + MARK_HEIGHT / 2.0;
     paint_mark_badge(ui, look, pos2(area.left() + 27.0, middle_y));
     let painter = ui.painter();
@@ -324,7 +357,10 @@ fn paint_mark(ui: &mut Ui, look: &Look, area: Rect) -> bool {
     let fold = Button::icon(icon::SIDEBAR, "Fold the sidebar (Ctrl+B)");
     let size = fold.size(ui);
     let at = pos2(area.right() - 8.0 - size.x, middle_y - size.y / 2.0);
-    fold.show_at(ui, look, at).clicked()
+    let clicked = fold.show_at(ui, look, at).clicked();
+    let drag_right = (at.x - 4.0).max(area.left());
+    let drag_rect = Rect::from_min_max(area.min, pos2(drag_right, area.top() + MARK_HEIGHT));
+    (clicked, drag_rect)
 }
 
 fn show_pages(ui: &mut Ui, look: &Look, area: Rect, view: View, is_folded: bool) -> Option<Action> {

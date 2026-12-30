@@ -10,16 +10,36 @@
 /* Sidebar */
 
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: none;
   width: 224px;
   height: 100%;
-  border-right: 1px solid var(--line);
   container: sidebar / size;
 }
+.sidebar::after,
+.brand::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  width: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.sidebar::after { top: 52px; bottom: 0; }
 
-.brand { display: flex; align-items: center; flex: none; gap: 10px; height: 52px; padding: 0 7px 0 12px; }
+.brand {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 10px;
+  height: 52px;
+  padding: 0 7px 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.brand::after { top: 16px; bottom: 16px; }
 .brand-mark { background: var(--accent); color: var(--on-accent); }
 .brand-name { flex: 1; font: var(--type-brand); white-space: nowrap; }
 
@@ -232,6 +252,20 @@
 :is(.top-bar, .filter-bar, .status-bar) > .bar-space { flex: 1 1 0; min-width: 0; }
 .bar-group { display: flex; gap: 4px; }
 .bar-group.is-zoom { gap: 0; }
+.top-bar > .bar-group.is-actions,
+.top-bar > .bar-group.is-zoom { position: relative; }
+.top-bar > .bar-group.is-actions::before,
+.top-bar > .bar-group.is-zoom::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: -7px;
+  width: 1px;
+  height: 18px;
+  transform: translateY(-50%);
+  background: var(--line);
+  pointer-events: none;
+}
 .zoom-label { justify-content: center; width: 50px; padding: 0; font: var(--type-mono); }
 
 .top-bar > .page-title { flex: 0 1 auto; min-width: 0; margin: 0; overflow: hidden; font: var(--type-page-title); text-overflow: ellipsis; }
@@ -345,6 +379,8 @@ kbd { min-width: 22px; padding: 2px 6px; border: 1px solid var(--line); border-r
 @container main (max-width: 619.98px) {
   .top-bar { gap: 8px; }
   .top-bar, .filter-bar, .status-bar { padding: 0 10px; }
+  .top-bar > .bar-group.is-actions::before,
+  .top-bar > .bar-group.is-zoom::before { display: none; }
   [data-page="canvas"] .page-title,
   .status-bar > .button > .word { display: none; }
   .status-bar > .button { width: 24px; padding: 0; }

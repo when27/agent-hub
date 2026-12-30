@@ -35,6 +35,7 @@ mod terminal;
 mod tests;
 pub(crate) mod theme;
 pub(crate) mod tools;
+pub(crate) mod window_chrome;
 #[cfg(test)]
 mod window_tests;
 
@@ -209,16 +210,21 @@ impl Window {
         let look = Look::of(ui.ctx().theme());
         let palette = look.palette();
         if let Some(reason) = self.app.open_failed.clone() {
+            window_chrome::show_minimal_header(ui, look, "Harness Hub", false);
             self.app.draw_open_failed(ui, &palette, &reason);
+            window_chrome::show_window_edges(ui.ctx(), look, false);
             return;
         }
         self.shortcuts.show(ui.ctx(), look);
         self.handle_keys(ui.ctx(), now_ms);
         if let Some(samples) = &mut self.samples {
+            let blocked = self.shortcuts.is_open() || egui::Popup::is_any_open(ui.ctx());
+            window_chrome::show_minimal_header(ui, look, "Harness Hub", blocked);
             let frame = egui::Frame::new().fill(look.frame);
             egui::CentralPanel::default()
                 .frame(frame)
                 .show(ui, |ui| samples.show(ui, look));
+            window_chrome::show_window_edges(ui.ctx(), look, blocked);
             return;
         }
         self.fold_sidebar(ui.max_rect().width());
@@ -226,7 +232,15 @@ impl Window {
         let menu = canvas::menu_style(look, &palette);
         self.app.show_program_menu(ui, &menu, now_ms);
         question::show(ui.ctx(), look, &mut self.app);
+        window_chrome::show_window_edges(ui.ctx(), look, self.chrome_blocked(ui.ctx()));
         self.was_typing = ui.ctx().text_edit_focused();
+    }
+
+    fn chrome_blocked(&self, ctx: &egui::Context) -> bool {
+        self.shortcuts.is_open()
+            || self.app.is_asking()
+            || self.app.canvas.menu_open()
+            || egui::Popup::is_any_open(ctx)
     }
 
     /// Folds the full sidebar once when the window gets narrow, and unfolds one that it folded when there is room again.
@@ -267,12 +281,17 @@ impl Window {
             self.details.close();
         }
 
-        let from_sidebar = self.show_sidebar(ui, look, &teams);
+        let (from_sidebar, brand_drag) = self.show_sidebar(ui, look, &teams);
         let templates = match self.app.page {
             Page::Presets => parse_templates(self.app.preset_facts(now_ms).pipeline),
             _ => Vec::new(),
         };
-        let mut action = self.show_top_bar(ui, look, window_width, &templates, now_ms);
+        let (mut action, top_drag) = self.show_top_bar(ui, look, window_width, &templates, now_ms);
+        window_chrome::handle_drag_regions(
+            ui.ctx(),
+            &[brand_drag, top_drag],
+            self.chrome_blocked(ui.ctx()),
+        );
         let mut found = FilterResult::default();
         let page = egui::CentralPanel::default().frame(egui::Frame::new().fill(look.frame));
         match self.app.page {
@@ -390,12 +409,12 @@ impl Window {
         ui: &mut Ui,
         look: &Look,
         teams: &[Team<'_>],
-    ) -> Option<sidebar::Action> {
+    ) -> (Option<sidebar::Action>, egui::Rect) {
         let mode = self.app.sidebar;
         let width = match mode {
             Mode::Expanded => sidebar::WIDTH,
             Mode::Icons => sidebar::FOLDED_WIDTH,
-            Mode::Hidden => return None,
+            Mode::Hidden => return (None, egui::Rect::NOTHING),
         };
         let state = self.app.state.visible();
         let update = state.update.as_ref().filter(|update| update.available);
@@ -426,7 +445,7 @@ impl Window {
         window_width: f32,
         templates: &[PresetTemplate],
         now_ms: f64,
-    ) -> Option<Action> {
+    ) -> (Option<Action>, egui::Rect) {
         let note = self.app.note_now();
         if let Some((_, Some(until_ms))) = note {
             let seconds = (until_ms - now_ms).clamp(0.0, 60_000.0) / 1000.0;
@@ -444,6 +463,7 @@ impl Window {
         let bar = TopBar {
             title: self.app.page.title(),
             is_canvas: self.app.page == Page::Canvas,
+            can_refresh: self.app.page != Page::Terminal,
             has_sidebar_button: self.app.sidebar != Mode::Expanded,
             preset: settings.preset,
             templates: (self.app.page == Page::Presets).then_some((&rows, in_use)),
@@ -457,7 +477,27 @@ impl Window {
             look,
             egui::Panel::top("new_look_top_bar"),
             bars::TOP_HEIGHT,
-            |ui| bar.show(ui, look),
+            |ui| {
+                let header = ui.max_rect();
+                let split =
+                    window_chrome::caption_layout(header, window_chrome::is_enabled(ui.ctx()));
+                let mut app_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("top_bar_app")
+                        .max_rect(split.app),
+                );
+                let result = bar.show_with_drag(&mut app_ui, look);
+                if let Some(caption) = split.caption {
+                    window_chrome::show_caption_buttons(ui, look, caption);
+                    // Extend the 1px header bottom rule seamlessly underneath the caption buttons.
+                    let edge = egui::Rect::from_x_y_ranges(
+                        caption.x_range(),
+                        header.bottom() - 1.0..=header.bottom(),
+                    );
+                    ui.painter().rect_filled(edge, 0.0, look.line);
+                }
+                result
+            },
         )
     }
 

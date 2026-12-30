@@ -12,6 +12,7 @@ use crate::new_look::shortcuts::{PADDING as DIALOG_PADDING, dialog as dialog_ove
 use crate::new_look::theme::{
     HEADING, Icon, Look, MENU, MONO, PAGE_TITLE, SMALL, STRONG, TEXT, TextKind, layout,
 };
+use crate::new_look::window_chrome;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, Response, Role, Sense,
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
@@ -37,14 +38,14 @@ const PAGES: [(Page, &str); 4] = [
 ];
 
 pub(crate) fn show(ui: &mut egui::Ui, state: &mut ManagerState, look: &Look, now_ms: f64) {
-    top_bar(ui, state, look);
+    let blocked = state.dialog.is_some() || egui::Popup::is_any_open(ui.ctx());
+    top_bar(ui, state, look, blocked);
     if let Some(progress) = state.progress_text(now_ms) {
         progress_panel(ui, look, &progress);
     }
     match state.phase.clone() {
         Phase::Starting => {
             starting_screen(ui, look);
-            return;
         }
         Phase::Failed(message) => {
             centered(ui, look, |ui| {
@@ -54,34 +55,35 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut ManagerState, look: &Look, now
                     state.click(ButtonId::Retry, now_ms);
                 }
             });
-            return;
         }
-        Phase::Ready => {}
-    }
-    if state.is_loading() {
-        starting_screen(ui, look);
-        return;
-    }
-    let narrow = ui.ctx().input(|input| input.viewport_rect().width()) < NARROW_WIDTH;
-    if !narrow {
-        egui::Panel::left("manager_pages")
-            .exact_size(SIDEBAR_WIDTH)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(look.frame))
-            .show(ui, |ui| pages_sidebar(ui, state, look));
-    }
-    let central = egui::CentralPanel::default().frame(Frame::new().fill(look.frame));
-    central.show(ui, |ui| {
-        with_scroll(ui, |ui| {
-            if narrow {
-                pages_narrow(ui, state, look);
-                ui.add_space(12.0);
+        Phase::Ready if state.is_loading() => {
+            starting_screen(ui, look);
+        }
+        Phase::Ready => {
+            let narrow = ui.ctx().input(|input| input.viewport_rect().width()) < NARROW_WIDTH;
+            if !narrow {
+                egui::Panel::left("manager_pages")
+                    .exact_size(SIDEBAR_WIDTH)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(Frame::new().fill(look.frame))
+                    .show(ui, |ui| pages_sidebar(ui, state, look));
             }
-            content(ui, state, look, now_ms);
-        });
-    });
-    dialog_modal(ui.ctx(), state, look, now_ms);
+            let central = egui::CentralPanel::default().frame(Frame::new().fill(look.frame));
+            central.show(ui, |ui| {
+                with_scroll(ui, |ui| {
+                    if narrow {
+                        pages_narrow(ui, state, look);
+                        ui.add_space(12.0);
+                    }
+                    content(ui, state, look, now_ms);
+                });
+            });
+            dialog_modal(ui.ctx(), state, look, now_ms);
+        }
+    }
+    let blocked_after = state.dialog.is_some() || egui::Popup::is_any_open(ui.ctx());
+    window_chrome::show_window_edges(ui.ctx(), look, blocked_after);
 }
 
 fn with_scroll<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -97,52 +99,68 @@ fn paint_rule(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
     painter.line_segment([from, to], Stroke::new(1.0, color));
 }
 
-fn top_bar(ui: &mut Ui, state: &ManagerState, look: &Look) {
-    egui::Panel::top("manager_top")
+fn top_bar(ui: &mut Ui, state: &ManagerState, look: &Look, blocked: bool) {
+    let drag_rect = egui::Panel::top("manager_top")
         .exact_size(TOP_BAR_HEIGHT)
         .resizable(false)
         .show_separator_line(false)
         .frame(Frame::new().fill(look.frame))
         .show(ui, |ui| {
             let area = ui.max_rect();
+            let split = window_chrome::caption_layout(area, window_chrome::is_enabled(ui.ctx()));
+            let app = split.app;
             let middle = area.center().y.round();
-            let left = area.left() + 16.0;
-            let title = layout(
-                ui.painter(),
-                "Agent Hub Manager",
-                PAGE_TITLE,
-                look.fg,
-                f32::INFINITY,
-                1,
-            );
-            let title_width = title.size().x;
-            let title_y = (middle - title.size().y / 2.0).round();
-            let show = |at: Pos2, words: Arc<egui::Galley>| {
+            let left = app.left() + 16.0;
+            let mut right_limit = (app.right() - 16.0).max(left);
+            let show = |ui: &mut Ui, at: Pos2, words: Arc<egui::Galley>| {
                 page::speak(ui, Rect::from_min_size(at, words.size()), words.text());
                 paint_text(ui.painter(), at, words);
             };
-            show(pos2(left, title_y), title);
-            if let Some(status) = state.status.as_ref()
-                && !status.version.is_empty()
-            {
-                let text = format!("Version {}", status.version);
-                let words = layout(ui.painter(), &text, SMALL, look.fg3, f32::INFINITY, 1);
-                let x = left + title_width + 12.0;
-                let y = (middle - words.size().y / 2.0).round();
-                show(pos2(x.round(), y), words);
-            }
-            if state.update_available {
-                let words = layout(
+            let update_words = state.update_available.then(|| {
+                layout(
                     ui.painter(),
                     "Update available",
                     STRONG,
                     look.accent_line,
                     f32::INFINITY,
                     1,
-                );
-                let x = area.right() - 16.0 - words.size().x;
+                )
+            });
+            if let Some(words) = update_words
+                && right_limit - left >= words.size().x + 80.0
+            {
+                let x = right_limit - words.size().x;
                 let y = (middle - words.size().y / 2.0).round();
-                show(pos2(x.round(), y), words);
+                show(ui, pos2(x.round(), y), words);
+                right_limit = (x - 12.0).max(left);
+            }
+            let title_room = (right_limit - left).max(1.0);
+            let title = layout(
+                ui.painter(),
+                "Agent Hub Manager",
+                PAGE_TITLE,
+                look.fg,
+                title_room,
+                1,
+            );
+            let title_width = title.size().x;
+            let title_y = (middle - title.size().y / 2.0).round();
+            if right_limit > left {
+                show(ui, pos2(left, title_y), title);
+            }
+            if let Some(status) = state.status.as_ref()
+                && !status.version.is_empty()
+            {
+                let text = format!("Version {}", status.version);
+                let words = layout(ui.painter(), &text, SMALL, look.fg3, f32::INFINITY, 1);
+                let x = left + title_width + 12.0;
+                if x + words.size().x <= right_limit {
+                    let y = (middle - words.size().y / 2.0).round();
+                    show(ui, pos2(x.round(), y), words);
+                }
+            }
+            if let Some(caption) = split.caption {
+                window_chrome::show_caption_buttons(ui, look, caption);
             }
             paint_rule(
                 ui.painter(),
@@ -150,7 +168,10 @@ fn top_bar(ui: &mut Ui, state: &ManagerState, look: &Look) {
                 pos2(area.right(), area.bottom() - 0.5),
                 look.line,
             );
-        });
+            app
+        })
+        .inner;
+    window_chrome::handle_drag_regions(ui.ctx(), &[drag_rect], blocked);
 }
 
 fn progress_panel(ui: &mut Ui, look: &Look, progress: &str) {
