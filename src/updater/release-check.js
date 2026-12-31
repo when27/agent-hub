@@ -19,7 +19,8 @@ const MALFORMED_WARNING = "GitHub returned unexpected release information.";
 const DEFAULT_KILL_GRACE_MS = 5_000;
 
 function readInstalledVersion(marker, hubRoot) {
-  if (typeof marker?.version === "string" && marker.version) return marker.version;
+  const recorded = typeof marker?.version === "string" ? marker.version.trim() : "";
+  if (recorded) return recorded;
   try {
     const pkg = JSON.parse(fs.readFileSync(join(hubRoot, "package.json"), "utf8"));
     if (pkg && typeof pkg === "object" && typeof pkg.version === "string" && pkg.version) {

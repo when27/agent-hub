@@ -39,6 +39,7 @@ export function isUtf8File(file) {
   checkPath(file);
   return isUtf8(fs.readFileSync(file));
 }
+/** Writes a file in one step. When this throws, the file is as it was. */
 export function atomic(file, data, expected = undefined) {
   checkPath(file);
   fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -54,8 +55,13 @@ export function atomic(file, data, expected = undefined) {
     if (expected !== undefined && read(file) !== expected)
       throw new Error("File changed during update: " + basename(file));
     retryWhileInUse(() => fs.renameSync(tmp, file));
-  } finally {
-    fs.rmSync(tmp, { force: true });
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // In use right now. The first error says more than this one.
+    }
+    throw error;
   }
 }
 /** Windows refuses to replace or remove a file while another program, such as a virus scanner, has it open. */
@@ -218,9 +224,7 @@ export class Transaction {
       if (read(file) !== before) throw new Error("File changed during update: " + basename(file));
       retryWhileInUse(() => fs.unlinkSync(file));
     } catch (error) {
-      // Usually nothing was written, and a record of it would make the recovery compare the file with a text that it never
-      // had. The file can be new, though, when only the clean-up after it failed.
-      if (after !== null && digest(read(file)) === entry.after) throw error;
+      // Nothing was written, and a record of it would make the recovery undo what another program wrote.
       removeEmptyDirs(createdDirs);
       this.entries = this.entries.filter((item) => item !== entry);
       try {

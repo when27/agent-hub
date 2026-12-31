@@ -185,28 +185,55 @@ test("rollback with a list keeps newer files, and without one stops before chang
   assert.equal(fs.readFileSync(newer, "utf8"), "newer");
 });
 
-test("a write whose temporary cleanup fails keeps its journal entry for rollback", async (t) => {
+test("a failed write reports its first error even when removing the temporary file also fails", (t) => {
   const dir = fixture(t);
   const state = join(dir, "state");
   const file = join(dir, "config.txt");
   fs.writeFileSync(file, "old");
+  const renameSync = fs.renameSync;
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (to === file) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return renameSync(from, to);
+  });
   const rmSync = fs.rmSync;
-  let failed = false;
+  let removalAttempts = 0;
   t.mock.method(fs, "rmSync", (target, options) => {
-    if (!failed && String(target).startsWith(file + ".")) {
-      failed = true;
+    if (String(target).startsWith(file + ".")) {
+      removalAttempts++;
       throw Object.assign(new Error("temp in use"), { code: "EACCES" });
     }
     return rmSync(target, options);
   });
   const tx = new Transaction(state);
-  assert.throws(() => tx.write(file, "old", "new"), /temp in use/);
-  assert.equal(fs.readFileSync(file, "utf8"), "new");
-  assert.equal(tx.entries.length, 1);
-  const loaded = new Transaction(state).load();
-  assert.equal(loaded.entries.length, 1);
-  await loaded.rollback();
+  assert.throws(() => tx.write(file, "old", "new"), { code: "ENOSPC" });
+  assert.ok(removalAttempts > 0, "temporary file removal was attempted");
   assert.equal(fs.readFileSync(file, "utf8"), "old");
+  assert.equal(tx.entries.length, 0);
+  const loaded = new Transaction(state).load();
+  assert.equal(loaded.entries.length, 0);
+});
+
+test("a write of text another program already wrote leaves no journal entry", async (t) => {
+  const dir = fixture(t);
+  const state = join(dir, "state");
+  const file = join(dir, "config.txt");
+  fs.writeFileSync(file, "new");
+  const tx = new Transaction(state);
+  assert.throws(() => tx.write(file, "old", "new"), /File changed during update/);
+  assert.equal(tx.entries.length, 0);
+  assert.equal(await tx.rollback(), 0);
+  assert.equal(fs.readFileSync(file, "utf8"), "new");
+
+  const folder = join(dir, "made");
+  const created = join(folder, "note.txt");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(created, "new");
+  assert.throws(() => tx.write(created, null, "new"), /File changed during update/);
+  assert.equal(tx.entries.length, 0);
+  const loaded = new Transaction(state).load();
+  assert.equal(loaded.entries.length, 0);
+  assert.equal(await loaded.rollback(), 0);
+  assert.equal(fs.readFileSync(created, "utf8"), "new");
 });
 
 test("rollback keeps a broken Claude file and restores others, and without a list stops first", async (t) => {

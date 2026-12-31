@@ -297,15 +297,17 @@ test("packaged install: up to date, offline and missing release are normalized",
 });
 
 test("packaged install: marker without a version uses the one in package.json", async (t) => {
-  const base = packagedRoot(t, {}, "0.5.2");
-  const result = await checkGitHubRelease({
-    hubRoot: base,
-    now: () => FIXED_NOW,
-    fetchImpl: async () => response(200, release()),
-  });
-  assert.equal(result.packaged, true);
-  assert.equal(result.currentVersion, "0.5.2");
-  assert.equal(result.warning, null);
+  for (const marker of [{}, { version: "  " }]) {
+    const base = packagedRoot(t, marker, "0.5.2");
+    const result = await checkGitHubRelease({
+      hubRoot: base,
+      now: () => FIXED_NOW,
+      fetchImpl: async () => response(200, release()),
+    });
+    assert.equal(result.packaged, true);
+    assert.equal(result.currentVersion, "0.5.2");
+    assert.equal(result.warning, null);
+  }
 });
 
 test("git checkout: missing or unparseable installed version does not blame GitHub", async (t) => {
