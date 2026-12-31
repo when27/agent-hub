@@ -2,35 +2,44 @@
 
 What's new in each version of Agent Hub, newest first.
 
-## Unreleased
+## 1.2.0 (2026-12-31)
 
-On Windows, the Harness Hub window no longer draws through Vulkan first, which seems to make some computers flicker. The installer and manager
-got a full check: they now recover by themselves from a run that was cut off, and tell you what went wrong. And your agents can now
-find the tests that belong to a change, run just those, and repeat a failure after a fix.
+If the Harness Hub window flickers on your Windows computer, this version is for you: it no longer draws through Vulkan first, the
+most likely cause. The installer and the manager got a full check, with real installs instead of only tests. They now get back on
+their feet by themselves after a run that was cut off, and tell you what went wrong. And your agents can find the tests that belong
+to a change, run just those, and repeat a failure after a fix.
 
-### Added
+### New
 
 - [Three tools for testing a change](docs/testing-tools.md), for Node's own test runner and for Cargo. `affected_tests` lists the
   tests that reach your changed files and says why, `run_tests` runs them, and `replay_failure` repeats one failure and tells you
   whether it is still the same. In Agent Hub itself, the default choice usually takes about 2% of the full suite's time,
   and it finds a test for 99.6% of the functions that any test runs. Helpers don't get these tools.
+- `agent-hub doctor` tells you more: why the last install, update or repair failed, until one succeeds, and which graphics card
+  and interface the Harness Hub window uses. If a window looks wrong, that one line helps to find out why.
 
 ### Changed
 
-- In a developer checkout, `doctor` and the manager now warn you when the native files belong to another version, and name the
-  command that builds new ones. Before, a new version number quietly switched you to the slower search and the browser window.
-- On Windows, the Harness Hub window and the manager draw through Direct3D 12 first, and through Vulkan or OpenGL only when that
-  doesn't work. `agent-hub doctor` tells you which one is in use, and `WGPU_BACKEND` still picks one.
+- On Windows, the Harness Hub window and the manager draw through Direct3D 12 first, then Vulkan, then OpenGL. If your graphics
+  card can't do any of them, Windows draws the window itself. `WGPU_BACKEND` still picks one.
 - `install`, `update`, `repair` and `uninstall` go on by themselves after a run that was cut off. Before, you had to run `repair`,
   which only took the half-done run back, and then start again.
 - The manager shows what it's doing while it installs or repairs, not only during an update.
 - When something goes wrong, the manager window tells you the reason. Before, it knew about 40 of them and answered everything else
-  with "Update failed". `agent-hub doctor` repeats the reason until a run succeeds.
+  with "Update failed".
+- In a developer checkout, `doctor` and the manager now warn you when the native files belong to another version, and name the
+  command that builds new ones. Before, a new version number quietly switched you to the slower search and the browser window.
 
 ### Fixed
 
-- The native window could flicker with black and white boxes on some computers, mostly ones with Intel graphics. Others who saw the
-  same got rid of it by leaving Vulkan, so the window now does that, too. If yours still flickers, set `WGPU_BACKEND` to `gl`.
+The Harness Hub window:
+
+- It could flicker with black and white boxes on some Windows computers. Other programs built with the same graphics library do
+  that through Vulkan, too, mostly on Intel graphics, and stopped when they left it. We haven't tried it on a computer that
+  flickers yet. If yours still does, set `WGPU_BACKEND` to `gl`.
+
+Installing and updating:
+
 - A first install could fail at its last step and remove everything it had downloaded, because the new hub had only ten seconds
   to answer. On a slow or busy computer it needs more, so it now gets two minutes. If it can't start, you see its own error.
 - One file that changed at the wrong moment could block `repair`, and with it every later install and update, for good. Such a
@@ -42,8 +51,19 @@ find the tests that belong to a change, run just those, and repeat a failure aft
 - `install.ps1` ignored `AGENT_HUB_NODE`. All launchers now use it, and say so when that Node.js is too old. The agent apps start
   the hub with it, too, so it no longer has to be on the `PATH`.
 - Two hub folders on one computer could write the settings of the same agent app at the same moment.
+
+Everything else:
+
 - When you delete the hub's folder while an agent still uses the hub, the folder stays gone. Before, it came back with a single
   file in it, the counts of how often each tool was used.
+
+### Upgrading
+
+- Restart your agent apps, and close Harness Hub once and open it again.
+- If you set `WGPU_BACKEND` to stop the flicker, you can remove it again. While it's set, the window doesn't try another way of
+  drawing when that one fails.
+- If your old version can't update itself, run the new launcher from
+  [Releases](https://github.com/when27/agent-hub/releases/latest) once. It keeps your settings.
 
 ## 1.1.1 (2026-12-30)
 

@@ -152,8 +152,8 @@ is indexed (at the startup folder, an activated subfolder, or a helper's exact a
 and `lsp_lookup`.
 
 All 16 lookup tools are read-only. They work in read-only mode and for delegated CLI workers. A helper only
-registers the tools in its connection's `helperTools` list. Only `project_index` is restricted to full
-connections.
+registers the tools in its connection's `helperTools` list. `project_index` and the
+[testing tools](testing-tools.md) are only for full connections, so helpers never get them.
 
 ### Workflow: how the tools work together
 

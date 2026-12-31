@@ -72,7 +72,7 @@ all detected clients. Use `--component skills` for instructions and lifecycle ho
 `npm run setup:skills`, `setup:gemini` and `setup:embeddings` scripts call the same components.
 
 The manager checks versions against the lockfile. `--force-deps` rebuilds packages in a staging directory with
-`npm ci --ignore-scripts`. Close clients that hold native libraries open before swapping packages on Windows. The
+`npm ci --ignore-scripts`. When npm stumbles over the network or a file in use, the manager tries once more. Close clients that hold native libraries open before swapping packages on Windows. The
 optional `--embeddings` flag installs the pinned MiniLM files and checks their SHA-256 digests. Existing models are
 checked on later runs. Gemini setup creates the local template only when you ask for it. The manager never asks for an
 API key.
@@ -289,16 +289,19 @@ the same user profile. Anyone who can read both can recover the backed-up config
 Agent Hub registration from an existing Claude user file. It does not copy the local Gemini credential file into the
 journal.
 
-When a run fails, the manager takes its changes back. When a run was cut off, for example by a restart, just start it
-again: `install`, `update`, `repair` and `uninstall` first take back what was left half done and then do their work. A file
-that you changed in the meantime stays as it is, and the manager names it.
+When a run fails, the manager takes its changes to your agent apps and their settings back. In an installed copy, new
+files of Agent Hub that were already in place stay, together with their packages. In a checkout, a fast-forward is taken back,
+too. When a run was cut off, for example by a restart, just start it again:
+`install`, `update`, `repair` and `uninstall` first take back what was left half done and then do their work. A file that you
+changed in the meantime stays as it is, and the manager names it. Only when a new release was cut off while its files were being
+copied, do the other commands stop and send you to `agent-hub update`. Running the launcher again works then, too.
 
 `rollback` is stricter, because you ask for it by hand: it stops before the first step when a file has newer edits. Keep
-your edits and resolve that conflict first. Only the last run can be rolled back. The packages from before live under
+your edits and resolve that conflict first. In Claude's `.claude.json` it only looks at the Agent Hub entry. Only the last run can be rolled back. The packages from before live under
 `.agent-hub-stage/` beside the checkout. Keep them in place until the recovery is done.
 
-`agent-hub doctor` tells you why the last run failed, until one succeeds. A lock keeps two managers from
-working at the same time, also in two hub folders, because both write the settings of the same agent apps. The lock of a manager
+`agent-hub doctor` tells you why the last install, update, repair, uninstall or rollback failed, until one of them succeeds. A
+lock keeps two managers from working at the same time, also in two hub folders, because both write the settings of the same agent apps. The lock of a manager
 that was cut off doesn't count, unless another program got its process number. Then it's freed after two hours.
 
 ## Platform launchers
@@ -330,8 +333,10 @@ because that closes the user's window. With `-File` it accepts the manager comma
 Control switched on.
 
 The executable and the script share `~/.agent-hub/runtime` and its `.install.lock` file. If you start several at once,
-they download Node.js once and the others wait up to five minutes. After that they name the lock file, so that you can delete it
-when no other launcher is open. A slow download goes on as long as something arrives, and one that breaks off is tried once more.
+they download Node.js once and the others wait up to five minutes. They wait for each other again while the app files are
+copied, with `~/.agent-hub/install.lock`. When the time is up, they name the lock file, so that you can delete it when no other
+launcher is open. A slow download may take its time. One that stands still for a while, or on macOS and Linux gets less than
+1 KB a second for a minute, is started again (not with `wget`) or given up.
 
 `AgentHub.exe` is a windowed program, so PowerShell shows its next prompt before the launcher's output appears. Use
 `~/.agent-hub/bin/agent-hub.cmd` in terminals and scripts. Keep the launcher in a normal folder such as Downloads. Some
@@ -344,7 +349,7 @@ runs `packaging/bootstrap.mjs` to install `~/.agent-hub/app` and `~/.agent-hub/b
 starts the manager. Use `AGENT_HUB_NODE_ARCHIVE` for a local copy of the Node.js archive. With `install.ps1`, use
 `AGENT_HUB_PAYLOAD_ARCHIVE` for a local `AgentHub-Windows.tar.gz` (with the same checksum checks). Use
 `AGENT_HUB_NATIVE_ARCHIVE` for a local native bundle, `AGENT_HUB_NODE` for a Node.js 24+ executable, and
-`AGENT_HUB_ROOT` to run a developer checkout in checkout mode.
+`AGENT_HUB_ROOT` to run a developer checkout in checkout mode (not with `install.ps1`, which always installs).
 
 `bin/check-fresh-install.js` copies the launcher out of `dist/`. It creates a temporary home whose name has a space and
 limits PATH to system folders without Node.js, npm or Git. It also creates empty Codex and Claude profiles. Then it
@@ -439,7 +444,8 @@ setup fails, close any clients holding dependencies open and run `agent-hub repa
 restores journaled integration changes and keeps the new app files and their dependencies.
 
 The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. If its record of the installed
-files is damaged, it writes a new one and saves every file that differs from the new version under `local/replaced/`.
+files is damaged, it writes a new one. Your `agents.config.json` and skills then stay, with the new version beside them as
+`.new`, and every other file that differs is saved under `local/replaced/unknown/` first.
 
 Settings are merged. When you changed `agents.config.json`, an update joins your file with the new one: your values
 stay, and new settings and changed defaults that you had not touched are taken over. The manager says how many changes

@@ -10,8 +10,9 @@ run_tests {"plan_id":"plan_3f0c..."}                    runs exactly those
 replay_failure {"replay_id":"replay_...","mode":"current"}   did the fix help?
 ```
 
-They work for JavaScript projects that use Node's own test runner (`node --test`) and for Rust projects with Cargo. The project
-needs an [index](project-search.md) and should be in Git. Only full connections get the tools: helpers and `skills-only`
+They work for JavaScript projects that use Node's own test runner (`node --test`) and for Rust projects with Cargo. A JavaScript
+test file counts when it ends in `.js`, `.mjs` or `.cjs` and imports `node:test`. The project needs an
+[index](project-search.md), and `affected_tests` needs Git to see what changed. Only full connections get the tools: helpers and `skills-only`
 connections don't see them, so nobody but your own agent starts tests this way.
 
 ## 1. Find the tests
@@ -32,9 +33,9 @@ file. Every test comes with its reason:
 | Option | What it does |
 | --- | --- |
 | `base` | Compare with another commit, branch or tag. The default is `HEAD` |
-| `scope` | `working_tree` (default) covers everything since `base`. `branch` covers only the commits since you left `base`, and needs a clean working tree |
+| `scope` | `working_tree` (default) covers everything since `base`. `branch` covers only the commits since you left `base`. It needs a `base` such as `main` and a clean working tree |
 | `paths` | Look only at these changed files or folders |
-| `depth` | How many steps away a test may be. The default is 2 |
+| `depth` | How many steps away a test may be, from 1 to 20. The default is 2. When no test is that close, you get the nearest ones |
 | `plan_id`, `offset`, `limit` | Show an earlier plan again, or more of a long one |
 
 The answer has a `status`: `ready`, `partial` (some changes could not be judged), `no_matches` or `no_changes`. With `partial` and
@@ -47,6 +48,7 @@ The answer has a `status`: `ready`, `partial` (some changes could not be judged)
 | `package_changed` | New versions of packages can break anything |
 | `custom_test_script` | `npm test` does more than `node --test`, for example a setup step that is missing here |
 | `private_or_ignored` | Changed files that the index leaves out. Their names aren't shown |
+| `manifest_invalid`, `manifest_unreadable` | A `Cargo.toml` could not be read, so packages may be missing |
 
 Two more fields help you judge the plan. `farther_tests` says how many tests reach the change only after more steps than `depth`,
 and `untested` lists changed documents and pictures that no test mentions.
@@ -75,13 +77,14 @@ trace in the code, for example a file name that comes from a settings file, and 
 | Option | What it does |
 | --- | --- |
 | `timeout_sec` | Time limit for everything together. Default 600, at most 5400 |
-| `jobs` | How many test files run at once. The default is half your processor cores, at most 4 |
-| `background` | Returns a job at once. `wait_jobs` waits for it or cancels it |
+| `jobs` | How many test files run at once, up to 16. The default is half your processor cores, at most 4. Cargo packages run one after another, and `jobs` is for what happens inside each |
+| `offset` | Read more failures of an earlier run |
+| `background` | Returns a job at once. `wait_jobs` waits for it or cancels it. In Antigravity, a long run turns into such a job by itself |
 
 You get the counts, the first five failures with expected and actual values, and a `replay_id` for each. `passed` is strict on
 purpose. It means that every picked test file ran at least one test, nothing failed, and no file changed in the meantime. A file
-whose tests all skip themselves, for example on another system, is allowed, and `only_skipped_tests` names it. In every other case
-the status says so:
+whose tests all skip themselves, for example on another system, is allowed next to others of the same package that ran, and
+`only_skipped_tests` names it. In every other case the status says so:
 
 | Status | Meaning |
 | --- | --- |
@@ -92,16 +95,17 @@ the status says so:
 | `unsupported` | Node.js or Cargo isn't installed |
 | `blocked` | Not allowed here, or another run is active in the same project |
 
-`passed` speaks only for the tests in the plan. Keep running your full suite before you publish. In a folder without Git, nobody
-can tell whether a file changed during the run, so the answer then carries the gap `changes_not_checked`.
+`passed` speaks only for the tests in the plan. Keep running your full suite before you publish. In a folder without Git, you can
+still run `targets`, but nobody can tell whether a file changed during the run. The answer then has the gap `changes_not_checked`.
 
 ## 3. Repeat a failure
 
 `replay_failure` runs the file or the Cargo package of one failure again and compares the result: `same_failure`,
 `different_failure`, `did_not_recur` or `unclear`. It is `unclear` when that test didn't run at all, for example because it is now
-skipped, renamed, or its file no longer loads.
+skipped, renamed, or its file no longer loads, and when the run was stopped before that test had failed again.
 
-- `exact`, the default, asks whether the failure happens again on the same code. It refuses when files changed since.
+- `exact`, the default, asks whether the failure happens again on the same code. It refuses when files changed since or during
+  the first run, when Node.js has another version now, and in a folder without Git.
 - `current` runs the code as it is now. Use it to check a fix.
 
 The ID works for 24 hours and for every agent of this hub that works in the same project. One agent can find a failure and
@@ -117,7 +121,10 @@ yourself, so only do it in projects you trust.
   [`approvalGates`](configuration.md) takes commands away from agents.
 - No tool here takes a command, a flag or a variable. Targets must be tests the project really has.
 - Tests get a short list of normal variables such as `PATH`, and none of your keys. A test that needs one has to run in your
-  own terminal.
+  own terminal. `CI=1` is set, too, so that nothing waits for a keypress.
 - When a run ends or is stopped, so is everything its tests started. On Windows this needs the hub's
   [native files](development.md#native-files). Without them, the answer tells you when a program may still be running.
-- Keys that show up in test output are masked before an agent sees them. Plans and results stay in the hub's own folder for 24 hours.
+- Common kinds of keys, and logins in web addresses, are masked in test output before an agent sees them. The hub can't know every
+  kind, so don't print secrets in tests.
+- Plans and results are kept in the hub's own folder and are good for 24 hours, or less when all of them together pass 32 MB. Old
+  ones are deleted when the next one is saved.

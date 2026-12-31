@@ -149,7 +149,7 @@ The command is `~/.agent-hub/bin/agent-hub`. In PowerShell, write `& "$HOME\.age
 
 | Command | What it does |
 | --- | --- |
-| `agent-hub gui` | Open the setup page again |
+| `agent-hub gui` | Open the manager again, where you set up agents and settings (`--browser` for the page in your browser) |
 | `agent-hub app install` | Add **Harness Hub** as its own app: to the Windows Start menu (ready to pin to the taskbar), the macOS Applications folder or the Linux app menu |
 | `agent-hub clients update` | Update the installed agent command-line tools |
 | `agent-hub autoupdate on\|off` | Update them by themselves when Harness Hub opens (on by default) |

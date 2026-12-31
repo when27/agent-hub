@@ -119,8 +119,9 @@ AppData.
 If you need to install offline, or you want to use your own Node.js, use the variables below.
 
 Set `AGENT_HUB_NODE_ARCHIVE` to a local copy of the official Node.js archive to install without downloading it. Agent Hub
-checks its SHA-256 the same way. Set `AGENT_HUB_NODE` to a Node.js 24+ executable to use that Node instead of the private
-runtime. The terminal command then runs that Node, too.
+checks its SHA-256 the same way. Set `AGENT_HUB_NODE` to the full path of a Node.js 24+ executable to use that Node instead of
+the private runtime. The terminal command and your agent apps then start the hub with it, too. On macOS and Linux, a command
+name such as `node` also works.
 
 Set `AGENT_HUB_NATIVE_ARCHIVE` to a local copy of `agent-hub-native-<system>.tar.gz` from the same release to install
 the native files without downloading them. The installer checks it against the same size and SHA-256. Set

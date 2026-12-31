@@ -62,6 +62,7 @@ Environment variables:
 | Variable | Set by | Meaning |
 | --- | --- | --- |
 | `AGENT_HUB_CALLER` | each app's registration, and the hub when it starts a helper | Which agent this hub belongs to, so it isn't offered to itself |
+| `AGENT_HUB_MODE` | you, in the registration of an app, and the hub when it starts a helper | `skills-only` gives that app the skills and no agents. Without it, or with `full`, it gets everything. See [MCP modes](agents.md#mcp-modes) |
 | `AGENT_HUB_DEPTH` | the hub, when it starts a helper | How many hops deep this hub is |
 | `AGENT_HUB_SCOPE`, `AGENT_HUB_PARENT_CALL` | the hub, when it starts a helper | The conversation scope, and the call that started the helper |
 | `AGENT_HUB_READ_ONLY` | the hub, when it starts a helper | `1` if the helper started in read-only mode |
@@ -73,16 +74,17 @@ Environment variables:
 | `AGENT_HUB_STATE_DIR` | you and the tests | Keep `logs/`, `run/` (including the Harness Hub restart snapshot), `locks/`, `local/indexes/`, `local/runtime-mode.json` and the generated `local/dsh/` route patches in another place |
 | `AGENT_HUB_LOCAL_EMBEDDINGS` | you | Set it to `1` to opt into local neural embeddings when a project index is activated or refreshed |
 | `AGENT_HUB_PROGRESS_MS` | you, the smoke test | The progress interval. It must be at least 250 |
+| `AGENT_HUB_YIELD_AFTER_SEC` | you | After how many seconds a long call turns into a background job that the agent picks up with `wait_jobs`, up to 3600. Only Antigravity has a default, 150 seconds, because it gives up after three minutes. `0` turns that off |
 | `AGENT_HUB_WINDOW` | you and the tests | Setting it to `0` turns the [Harness Hub window](agents.md#harness-hub) off for the apps and commands started with it, no matter what the setting says |
 | `AGENT_HUB_WINDOW_BROWSER` | you and the tests | The full path of the browser to use for the Harness Hub window instead of the one the hub finds. The browser must accept Chromium's options |
 | `AGENT_HUB_NATIVE` | you and the tests | `0` always turns the [native files](development.md#native-files) off, whatever the saved variant says. The hub then searches with JavaScript, opens the Harness Hub window in a browser, and the installer does not download them. In tests, `1` makes the tests of the search addon fail instead of skip when it is missing |
 | `AGENT_HUB_NATIVE_SEARCH`, `AGENT_HUB_NATIVE_UI` | you and the tests | The full path of the search addon or window program to use instead of the installed one. An explicit path wins for that component over the saved runtime variant. An unusable path falls back to JavaScript or the browser |
-| `WGPU_BACKEND` | you | The graphics interface of the native window, for example `vulkan`, `dx12`, `metal` or `gl`. Without it, the window on Windows tries Direct3D 12, then Vulkan, then OpenGL. If the window flickers, try another one, for example `setx WGPU_BACKEND vulkan`, and open it again. `agent-hub doctor` names the one in use |
+| `WGPU_BACKEND` | you | The only graphics interface that the native window may use: `dx12`, `vulkan`, `gl` or, on a Mac, `metal`. Without it, the window on Windows tries Direct3D 12, then Vulkan, then OpenGL, and at last lets Windows draw without the graphics card. If the window flickers, try `setx WGPU_BACKEND gl`, or `vulkan` on a G-SYNC or FreeSync screen, and open it again. `agent-hub doctor` names the one in use |
 | `AGENT_HUB_TRACE` | you, for debugging | Append every line helpers print to this file. It holds raw output, file contents included, so keep it private. It is not passed to helpers |
 | `AGENT_HUB_NODE_ARCHIVE` | you, launchers | The path to a local copy of the official Node.js archive for offline installation. The same SHA-256 check applies |
 | `AGENT_HUB_PAYLOAD_ARCHIVE` | you, `install.ps1` | The path to a local copy of `AgentHub-Windows.tar.gz` from the same release, for offline installation with PowerShell. The same SHA-256 check applies |
 | `AGENT_HUB_NATIVE_ARCHIVE` | you, installer | The path to a local copy of the `agent-hub-native-<system>.tar.gz` file from the same release, for offline installation. The same checksum check applies |
-| `AGENT_HUB_NODE` | you, launchers, tests | The path or command for a Node.js 24+ executable to use instead of the private runtime. If the path points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
+| `AGENT_HUB_NODE` | you, launchers, tests | The full path of a Node.js 24+ executable to use instead of the private runtime. On macOS and Linux, the launcher also takes a command name. If the path points outside `~/.agent-hub/runtime`, the terminal command runs that Node |
 | `AGENT_HUB_ROOT` | you, launchers, tests | The path to a developer checkout. The launcher runs that checkout in checkout mode instead of installing the app |
 | `DSH_HOME` | you and the tests | The DeepSeek Harness home folder. It defaults to `~/.dsh`. The hub reads `profiles/desktop/cordis.patch.yml` and `profiles/headless/cordis.patch.yml` there |
 
