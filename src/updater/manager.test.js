@@ -284,12 +284,12 @@ test("two hub folders do not change the settings of the agent apps at the same t
 test("doctor says why the last run failed until one succeeds", async (t) => {
   const { claude, run } = fixture(t);
   const good = read(claude);
-  fs.writeFileSync(claude, '{"unrelated": "private fixture text');
+  fs.writeFileSync(claude, '{"unrelated": "SECRET fixture text');
   await assert.rejects(run("install"));
   const note = async () => (await run("doctor", { only: "codex" })).find((e) => e.message.startsWith("The last install stopped on"));
   const failure = await note();
   assert.equal(failure.status, "warning");
-  assert.ok(!failure.message.includes("private"), "a settings file can hold keys");
+  assert.ok(!failure.message.includes("SECRET"), "a settings file can hold keys");
   fs.writeFileSync(claude, good);
   await run("install");
   assert.equal(await note(), undefined);

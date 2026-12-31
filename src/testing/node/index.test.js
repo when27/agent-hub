@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,7 +15,7 @@ function lineOf(text, snippet) {
 }
 
 function makeTempFolder() {
-  return mkdtempSync(join(tmpdir(), "agent-hub-node-test-"));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), "agent-hub-node-test-"))); // behind a link on macOS
 }
 
 function removeFolder(folder) {

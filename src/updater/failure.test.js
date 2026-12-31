@@ -24,7 +24,7 @@ test("the hub's own errors are shown, on their first line only", () => {
 });
 
 test("an error that can quote a file or a command is not shown", () => {
-  const folder = fs.mkdtempSync(join(tmpdir(), "hub-failure-"));
+  const folder = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-failure-")));
   class ParserError extends Error {}
   const errors = [
     errorOf(() => JSON.parse('{"key": PRIVATE}')),
@@ -48,7 +48,7 @@ test("a file in use and a full disk come with advice", () => {
 });
 
 test("the last failure is kept until it is forgotten, and damage to the note does no harm", (t) => {
-  const dir = fs.mkdtempSync(join(tmpdir(), "hub-failure-"));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-failure-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.equal(lastFailure(dir), null);
   noteFailure(dir, "update", new Error("Cannot stage pinned dependencies."));
