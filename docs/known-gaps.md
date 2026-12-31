@@ -20,8 +20,10 @@ Automatic checks cover all of this, but no person has used it yet.
 - **Installing.** Opening the launcher from Finder, the Gatekeeper prompts, Windows 10, and installing the agent CLIs from
   the setup page.
 - **The window.** An update from GitHub with a restart, dragging it between monitors, the system clipboard, and closing it right
-  after a change while the hub is slow. So far it ran on one Windows 11 computer. It tries Vulkan first, which was measured
-  there only. If it starts slowly on yours, set `WGPU_BACKEND=dx12`. The browser window ran with Microsoft Edge only.
+  after a change while the hub is slow. So far it was tested on one Windows 11 computer. On
+  another one it flickered, most likely because it drew through Vulkan. It now draws through Direct3D 12 first, and that
+  computer hasn't tried it yet. If yours flickers, set `WGPU_BACKEND` to `vulkan` or `gl`. The browser window ran with
+  Microsoft Edge only.
 - **Other computers and services.** The commands for `ssh`, WSL and containers were tested with stand-ins. Notifications
   were never sent to a real Slack or Discord, and no web hook came from GitHub itself. Their formats follow the public
   documentation.

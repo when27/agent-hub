@@ -108,6 +108,7 @@ export function windowPaths(stateDir) {
     dir,
     record: join(dir, "window.json"),
     bounds: join(dir, "bounds.json"),
+    log: join(dir, "window.log"),
     lock: join(stateDir, "locks", "harness-hub"),
   };
 }

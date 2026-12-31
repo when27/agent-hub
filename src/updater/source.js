@@ -28,8 +28,7 @@ export function packageMarker(base = root) {
 }
 
 /** Installed Agent Hub version from the update marker, else package.json, else "unknown". */
-export function installedVersion(base = root) {
-  const marker = packageMarker(base);
+export function installedVersion(base = root, marker = packageMarker(base)) {
   let version = typeof marker?.version === "string" ? marker.version.trim() : "";
   if (!version) {
     try {
@@ -121,7 +120,7 @@ export async function fetchLatestRelease({ fetch: fetchImpl = globalThis.fetch, 
 export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.fetch } = {}) {
   const marker = packageMarker(cwd);
   if (marker) {
-    const installed = typeof marker.version === "string" ? marker.version : "";
+    const installed = installedVersion(cwd, marker);
     const commit = typeof marker.commit === "string" ? marker.commit : "";
     const installing = marker.status === "installing";
     const base = { packaged: true, installed, commit, ...(installing ? { resume: true } : {}) };
@@ -140,7 +139,9 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
       return { ...base, available: false, warning: `Cannot check for a new release (GitHub answered ${latest.status}).` };
     }
     const installedParts = versionParts(installed);
-    if (!installedParts) return { ...base, ...malformedRelease() };
+    if (!installedParts) {
+      return { ...base, available: false, warning: "The installed version is not known. Run the installer again: it keeps your settings." };
+    }
     // Bootstrap records the target version before it starts replacing files.
     const comparison = compareVersionParts(versionParts(latest.version), installedParts);
     if (comparison > 0 || (comparison === 0 && installing)) {
@@ -169,7 +170,7 @@ export async function checkRelease({ cwd = root, fetch: fetchImpl = globalThis.f
     available: remote !== current && git(["merge-base", "--is-ancestor", remote, "HEAD"], cwd) !== "",
   };
 }
-function reportRelease(ctx, result) {
+export function reportRelease(ctx, result) {
   if (result.warning) ctx.report("source", result.warning, "warning");
   else if (result.available) ctx.report("source", result.message ?? "Update available", "available");
   else ctx.report("source", result.message ?? "Up to date", "info");
@@ -191,7 +192,7 @@ export async function updateSource(ctx, tx) {
     const result = await checkRelease({ cwd: base, fetch: ctx.fetch });
     if (!result.available) {
       if (marker.status === "installing" && !ctx.preview)
-        throw new Error("The Agent Hub update was interrupted. Connect to GitHub and retry update.");
+        throw new Error("The Agent Hub update was interrupted. " + (result.warning ?? "Connect to GitHub and retry update."));
       reportRelease(ctx, result);
       return;
     }
@@ -327,6 +328,7 @@ export function dependencies(ctx, tx) {
   }
   ctx.report("dependencies", "Stage npm ci and verify pinned packages");
   if (ctx.preview) return modulesCurrent();
+  ctx.progress?.("Downloading the packages Agent Hub needs. This can take a few minutes…");
   const stage = join(root, ".agent-hub-stage", tx.id);
   if (fs.existsSync(stage)) throw new Error("Dependency staging area already exists.");
   for (const p of [join(root, "node_modules"), join(root, ".agent-hub-stage")]) {

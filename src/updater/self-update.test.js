@@ -373,6 +373,96 @@ test("downloadVerified applies the same checks with a fitting label", async () =
   );
 });
 
+function wait(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new Error("aborted"));
+    let timer;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function slowBody(chunks, intervalMs, signal) {
+  return (async function* () {
+    for (const chunk of chunks) {
+      await wait(intervalMs, signal);
+      yield chunk;
+    }
+  })();
+}
+
+function stalledBody(signal) {
+  return (async function* () {
+    yield Buffer.from("first");
+    await new Promise((_, reject) => {
+      if (signal.aborted) return reject(new Error("aborted"));
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  })();
+}
+
+test("downloadVerified keeps reading small chunks longer than stallMs", { timeout: 15000 }, async () => {
+  const chunks = Array.from({ length: 20 }, (_, index) => Buffer.from([index]));
+  const bytes = Buffer.concat(chunks);
+  const url = "https://github.com/when27/agent-hub/releases/download/v0.2.0/native.tar.gz";
+  const stallMs = 200;
+  const started = performance.now();
+  const result = await downloadVerified({
+    url,
+    sha256: hash(bytes),
+    maxBytes: 1024,
+    label: "Test bundle",
+    stallMs,
+    fetch: async (target, options) => ({
+      status: 200,
+      ok: true,
+      url: target,
+      headers: { get: () => null },
+      body: slowBody(chunks, stallMs / 10, options.signal),
+    }),
+  });
+  const elapsed = performance.now() - started;
+  assert.ok(result.equals(bytes));
+  assert.ok(elapsed > stallMs, `download took ${elapsed} ms, expected more than ${stallMs} ms`);
+});
+
+test("downloadVerified gives up when the stream stops sending", { timeout: 15000 }, async () => {
+  const url = "https://github.com/when27/agent-hub/releases/download/v0.2.0/native.tar.gz";
+  const stallMs = 150;
+  const started = performance.now();
+  let signal;
+  await assert.rejects(
+    downloadVerified({
+      url,
+      sha256: "0".repeat(64),
+      maxBytes: 1024,
+      label: "Test bundle",
+      stallMs,
+      fetch: async (target, options) => {
+        signal = options.signal;
+        return {
+          status: 200,
+          ok: true,
+          url: target,
+          headers: { get: () => null },
+          body: stalledBody(options.signal),
+        };
+      },
+    }),
+    { message: "Cannot download the Test bundle. Check the internet connection." },
+  );
+  const elapsed = performance.now() - started;
+  assert.equal(signal.aborted, true);
+  assert.ok(elapsed >= stallMs / 2, `gave up after ${elapsed} ms, expected about ${stallMs} ms`);
+});
+
 test("packaged update verifies, applies and preserves user files before reporter returns", async (t) => {
   const { base, home } = fixture(t);
   const oldPayload = makePayload(baseFiles("0.1.0"), { version: "0.1.0" });
@@ -572,6 +662,8 @@ function packagedAppFixture(t) {
     "autostart.js",
     "process-start.js",
     "own-connection.js",
+    "failure.js",
+    "actions.js",
     "auto-update.js",
     "local-models.js",
     "terminal.js",
@@ -720,7 +812,7 @@ test("a failed new-manager reconciliation keeps the release and gives repair gui
       nodeCommand: process.execPath,
       stateBase: join(base, "state"),
     }),
-    /installed the new release but could not finish integration\. Run repair to finish\./,
+    /installed the new release but could not finish integration\. Run repair to finish\.$/,
   );
   const marker = JSON.parse(fs.readFileSync(join(appRoot, ".agent-hub-package.json"), "utf8"));
   assert.equal(marker.version, "2.0.0");

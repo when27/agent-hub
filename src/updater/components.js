@@ -59,6 +59,7 @@ export async function reconcile(ctx, tx) {
     }
   }
   if (!ctx.component && !ctx.uninstall) {
+    ctx.progress?.("Starting the hub once to check it…");
     const { probe } = await import("./probe.js");
     await probe(ctx);
   }

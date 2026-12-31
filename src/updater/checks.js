@@ -133,6 +133,21 @@ function checkApp(ctx) {
   return { status: "info", message: "The Harness Hub app is installed." };
 }
 
+/** What drew the last native window. A picture that flickers on one computer can't be explained without it. */
+async function checkWindowGraphics(ctx) {
+  // Loaded here, because the manager also starts from a copy without the window.
+  const { readWindowGraphics } = await import("../harness-hub/window-log.js");
+  const graphics = readWindowGraphics(ctx.stateBase ?? ctx.root);
+  if (!graphics) return null;
+  if (!graphics.drawnBy) {
+    return { status: "warning", message: `The Harness Hub window found no graphics card it can use, so the browser window opens instead. ${graphics.failures.join(" ")}` };
+  }
+  return {
+    status: "info",
+    message: `The Harness Hub window was last drawn by ${graphics.drawnBy}. If its picture flickers, try another interface: set WGPU_BACKEND to dx12, vulkan or gl.`,
+  };
+}
+
 /** Listens on the port for a moment. Nothing connects to it. */
 export function isPortFree(port) {
   return new Promise((resolve) => {
@@ -505,6 +520,11 @@ const CHECKS = [
     id: "app",
     run: checkApp,
     warning: "The Harness Hub app check failed. Run agent-hub app install.",
+  },
+  {
+    id: "window-graphics",
+    run: checkWindowGraphics,
+    warning: "The graphics of the Harness Hub window could not be read. Open the window and run doctor again.",
   },
   {
     id: "port",

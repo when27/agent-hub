@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { healthChecks, isPortFree } from "./checks.js";
 import { describeAutoUpdate, saveAutoUpdate } from "./auto-update.js";
 import { appPaths, installApp } from "./app.js";
+import { windowPaths } from "../harness-hub/protocol.js";
 
 function fixture(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hub-checks-")));
@@ -477,4 +478,25 @@ test("health checks ignore project folders that only contain a synced service wo
     }));
     assert.deepEqual(syncedWarnings(checks), [], path);
   }
+});
+
+test("health checks report how the last window was drawn and warn when no card worked", async (t) => {
+  const fx = fixture(t);
+  const stateBase = join(fx.base, "state");
+  const checks = async () => byId(await healthChecks(baseContext(fx, { stateBase })))["window-graphics"];
+  assert.equal(await checks(), undefined, "no window log reports nothing");
+
+  const log = windowPaths(stateBase).log;
+  fs.mkdirSync(dirname(log), { recursive: true });
+  fs.writeFileSync(log, "graphics: Test Card through Vulkan, driver 1.2\r\n");
+  const drawn = await checks();
+  assert.equal(drawn.status, "info");
+  assert.match(drawn.message, /Test Card through Vulkan, driver 1\.2/);
+  assert.match(drawn.message, /WGPU_BACKEND/);
+
+  fs.writeFileSync(log, "graphics failed with Backends(DX12): no graphics card for this interface\r\n");
+  const failed = await checks();
+  assert.equal(failed.status, "warning");
+  assert.match(failed.message, /Backends\(DX12\): no graphics card for this interface/);
+  assert.match(failed.message, /browser window opens instead/);
 });

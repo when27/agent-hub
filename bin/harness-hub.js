@@ -602,6 +602,7 @@ function startNative() {
       bounds: savedBounds,
       alwaysOnTop: hubWindow.settings().alwaysOnTop === true,
       env: process.env,
+      logDir: stateDir,
       allowInTest: Boolean(process.env.AGENT_HUB_NATIVE_UI),
     });
   } catch {

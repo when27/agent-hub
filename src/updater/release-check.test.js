@@ -296,7 +296,7 @@ test("packaged install: up to date, offline and missing release are normalized",
   assert.equal(missing.warning, null);
 });
 
-test("packaged install: marker without a version reports an empty current version", async (t) => {
+test("packaged install: marker without a version uses the one in package.json", async (t) => {
   const base = packagedRoot(t, {}, "0.5.2");
   const result = await checkGitHubRelease({
     hubRoot: base,
@@ -304,8 +304,8 @@ test("packaged install: marker without a version reports an empty current versio
     fetchImpl: async () => response(200, release()),
   });
   assert.equal(result.packaged, true);
-  assert.equal(result.currentVersion, "");
-  assert.equal(result.warning, MALFORMED_WARNING);
+  assert.equal(result.currentVersion, "0.5.2");
+  assert.equal(result.warning, null);
 });
 
 test("git checkout: missing or unparseable installed version does not blame GitHub", async (t) => {

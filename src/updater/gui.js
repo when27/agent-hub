@@ -2,9 +2,10 @@ import http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isTestRun, loadReaModule, managerHome, openBrowser, reaDryRunMessage, root } from "./platform.js";
+import {
+  isTestRun, loadReaModule, managerHome, openBrowser, reaDryRunMessage, root, runProgressSubprocess,
+} from "./platform.js";
 import { actions } from "./manager.js";
-import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { read, atomic } from "./transaction.js";
 import { listClients, validateClientIds } from "./clients.js";
@@ -83,20 +84,16 @@ function appStep(platform) {
   return "Changing the Start menu entry";
 }
 
-function runFresh(options) {
-  return new Promise((resolve, reject) => {
-    const script = fileURLToPath(new URL("request.js", import.meta.url));
-    const child = execFile(process.execPath, [script], { windowsHide: true, timeout: GUI_RUN_TIMEOUT_MS }, (err, out) => {
-      if (err) return reject(err);
-      try {
-        resolve(JSON.parse(out));
-      } catch (error) {
-        reject(error);
-      }
-    });
-    child.stdin.on("error", reject);
-    child.stdin.end(JSON.stringify(options));
+/** Runs an action in a process of its own, so that it uses the newest code. `onProgress` hears what it is doing. */
+async function runFresh(options, onProgress) {
+  const { status, stdout, timedOut } = await runProgressSubprocess({
+    args: [fileURLToPath(new URL("request.js", import.meta.url))],
+    stdinPayload: JSON.stringify({ ...options, reportProgress: true }),
+    timeoutMs: GUI_RUN_TIMEOUT_MS,
+    onProgress,
   });
+  if (timedOut || status !== 0) throw new Error("The manager's work ended early.");
+  return JSON.parse(stdout);
 }
 
 function validateProjectsFolder(value) {
@@ -133,7 +130,8 @@ function doctorHint(options = {}) {
 
 /** What runs now, for the progress line: its step and how long it has run. Null when nothing runs. */
 function currentProgress(progress) {
-  return progress ? { step: progress.step, elapsedMs: Math.max(0, Date.now() - progress.started) } : null;
+  if (!progress) return null;
+  return { step: progress.step, elapsedMs: Math.max(0, Date.now() - progress.started) };
 }
 
 async function buildStatus(options = {}, progress = null) {
@@ -327,6 +325,10 @@ export async function launch(open = true, run = runFresh, print = true, options 
     }
     if (busy) return reply(409);
     busy = true;
+    // Only an update counts from 0 to 100. The others do a part of its steps.
+    const showStage = ({ stage, percent }) => {
+      if (progress) progress.step = action === "update" && percent !== null ? `${stage} ${percent}%` : stage;
+    };
     try {
       if (action === "rea" && dryRun === true && !["status", "check"].includes(reaRequest.payload.reaAction)) {
         return reply(200, JSON.stringify([{
@@ -357,7 +359,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
               action: "clients",
               clientIds: selectedIds,
               dryRun: dryRun === true,
-            });
+            }, showStage);
             collect(clientEvents);
           }
           if (!failure) {
@@ -368,7 +370,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
               embeddings: embeddings === true,
               local: local === true,
               dryRun: dryRun === true,
-            });
+            }, showStage);
             collect(installEvents);
           }
         } catch {
@@ -409,7 +411,7 @@ export async function launch(open = true, run = runFresh, print = true, options 
         payload.confirmed = true;
         payload.planId = body.planId;
       }
-      const result = await run(payload);
+      const result = await run(payload, showStage);
       reply(200, JSON.stringify(result));
     } catch {
       reply(

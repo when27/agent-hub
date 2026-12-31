@@ -24,6 +24,23 @@
         return ("$($item.Attributes)" -match 'ReparsePoint')
     }
 
+    # Whether a Node.js program starts and reports version 24 or newer.
+    function Test-Node24([string]$Path) {
+        try {
+            $output = & $Path --version 2>$null
+            if (-not $? -or $LASTEXITCODE -ne 0) { return $false }
+        } catch {
+            return $false
+        }
+        foreach ($outputLine in @($output)) {
+            $version = "$outputLine".Trim()
+            if ($version -match '^v(\d+)\.') {
+                return ([int]$Matches[1] -ge 24)
+            }
+        }
+        return $false
+    }
+
     function Get-Sha256([string]$Path) {
         try {
             return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -80,9 +97,19 @@
             Copy-Item -LiteralPath $LocalArchive -Destination $archive -ErrorAction Stop
         } else {
             Write-Note "Downloading $What..."
-            try {
-                Invoke-WebRequest -Uri $Url -OutFile $archive -UseBasicParsing -ErrorAction Stop
-            } catch {
+            $downloaded = $false
+            for ($attempt = 0; $attempt -lt 2; $attempt++) {
+                try {
+                    # In Windows PowerShell 5.1 and 7, -TimeoutSec limits only the wait for the answer, not the whole download.
+                    Invoke-WebRequest -Uri $Url -OutFile $archive -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+                    $downloaded = $true
+                    break
+                } catch {
+                    # A failed download can leave part of the file behind, so it is removed before the next try.
+                    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (-not $downloaded) {
                 throw "Could not download $What. Check your internet connection and proxy settings, then run the installer again."
             }
         }
@@ -165,7 +192,7 @@
                 continue
             }
             if ($waited -ge 600) {
-                throw 'Another Agent Hub installer is installing Node.js. Wait for it to finish and run the installer again.'
+                throw "Another Agent Hub installer is installing Node.js. Wait for it to finish and run the installer again. If no other installer is open, delete $lockFile first."
             }
             if (-not $announced) { Write-Note 'Waiting for another Agent Hub installer to finish...' }
             $announced = $true
@@ -238,13 +265,29 @@
         $hubFolder = Join-Path $env:USERPROFILE '.agent-hub'
         $runtimeRoot = Join-Path $hubFolder 'runtime'
         $runtimeFolder = Join-Path $runtimeRoot ($nodeFile -replace '\.zip$', '')
-        foreach ($folder in $hubFolder, $runtimeRoot, $runtimeFolder) {
-            if (Test-Link $folder) {
-                throw 'The Agent Hub runtime folder is a link. Remove the link and run the installer again.'
+        $node = $null
+        if ($env:AGENT_HUB_NODE) {
+            $customNode = "$env:AGENT_HUB_NODE"
+            if (-not (Split-Path -IsAbsolute $customNode) -or -not (Test-Path -LiteralPath $customNode -PathType Leaf)) {
+                throw 'The Node path in AGENT_HUB_NODE was not found. Set it to Node.js 24 or newer, or clear it and run the installer again.'
             }
+            if (-not (Test-Node24 $customNode)) {
+                throw 'The Node.js in AGENT_HUB_NODE is too old or does not start. Set it to Node.js 24 or newer, or clear it and run the installer again.'
+            }
+            $node = $customNode
         }
-        Install-Runtime $runtimeRoot $runtimeFolder "https://nodejs.org/dist/v__NODE_VERSION__/$nodeFile" $nodeSha
-        $node = Join-Path $runtimeFolder 'node.exe'
+        if (Test-Link $hubFolder) {
+            throw 'The Agent Hub runtime folder is a link. Remove the link and run the installer again.'
+        }
+        if (-not $node) {
+            foreach ($folder in $runtimeRoot, $runtimeFolder) {
+                if (Test-Link $folder) {
+                    throw 'The Agent Hub runtime folder is a link. Remove the link and run the installer again.'
+                }
+            }
+            Install-Runtime $runtimeRoot $runtimeFolder "https://nodejs.org/dist/v__NODE_VERSION__/$nodeFile" $nodeSha
+            $node = Join-Path $runtimeFolder 'node.exe'
+        }
 
         $temporary = New-TempFolder $env:TEMP 'agenthub-'
         try {

@@ -12,6 +12,7 @@ import {
 import { effectiveRuntimeMode } from "../runtime-mode.js";
 import { isTestRun } from "../updater/platform.js";
 import { killTree } from "../workers.js";
+import { closeWindowLog, openWindowLog } from "./window-log.js";
 
 const SUPPORTED_PLATFORMS = new Set(NATIVE_TARGETS.map((target) => target.split("-")[0]));
 const VERSION_PATTERN = /^\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.+-]+)?$/;
@@ -99,6 +100,7 @@ export function chooseNativeUi({
 /**
  * Start the native app window. The one-time open code goes only over stdin, never on the command
  * line. Without an explicit command and during the test runner, a real window is never started.
+ * With `logDir`, what the window says goes into the log of that state folder, see `window-log.js`.
  */
 export function launchNativeUi({
   binary,
@@ -111,6 +113,7 @@ export function launchNativeUi({
   hubRoot = HUB_ROOT,
   mode,
   stateDir,
+  logDir,
   spawnImpl = spawn,
   testContext = isTestRun(),
   allowInTest = false,
@@ -131,12 +134,18 @@ export function launchNativeUi({
   const hidden = testContext && platform === "win32";
   // Without this the Start menu copy of the program asks the hub for a window instead of showing one.
   const args = ["--window"];
-  const child = spawnImpl(command, args, {
-    detached: !hidden,
-    stdio: ["pipe", "ignore", "ignore"],
-    windowsHide: hidden,
-    env,
-  });
+  const log = logDir ? openWindowLog(logDir) : undefined;
+  let child;
+  try {
+    child = spawnImpl(command, args, {
+      detached: !hidden,
+      stdio: ["pipe", "ignore", log ?? "ignore"],
+      windowsHide: hidden,
+      env,
+    });
+  } finally {
+    closeWindowLog(log); // the window has its own copy
+  }
   try { child.stdin?.on?.("error", () => { /* the window may exit before it reads */ }); } catch { /* nothing to clean */ }
   try { child.stdin?.end?.(startup); } catch { /* the window may have exited already */ }
   try { child.unref?.(); } catch { /* the child may be a test double */ }

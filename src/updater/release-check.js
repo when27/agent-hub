@@ -142,11 +142,10 @@ export async function checkGitHubRelease({
     packaged = marker !== null;
     currentVersion = readInstalledVersion(marker, hubRoot);
     if (packaged) {
-      const markerVersion = typeof marker.version === "string" ? marker.version : "";
       return await checkPackagedRelease({
         hubRoot,
         fetchImpl,
-        currentVersion: markerVersion,
+        currentVersion,
         checkedAt,
       });
     }
@@ -228,7 +227,7 @@ export function classifyUpdateEvents(events) {
 export async function runUpdateSubprocess({
   hubRoot = root,
   nodeCommand = process.execPath,
-  timeoutMs = 15 * 60 * 1000,
+  timeoutMs = 40 * 60 * 1000, // two downloads, npm and the integrations, on a slow connection
   killGraceMs = DEFAULT_KILL_GRACE_MS,
   execFileImpl = execFile,
   spawnImpl = spawn,

@@ -82,10 +82,10 @@ pub struct Team<'a> {
 
 /// Show the trial until its window closes.
 pub fn run() -> Result<(), String> {
-    for &backends in crate::shell::backend_attempts(eframe::wgpu::Backends::from_env().is_some()) {
+    for &attempt in crate::shell::graphics::attempts_from_env() {
         let options = eframe::NativeOptions {
             viewport: crate::shell::window_builder(TITLE, APP_ID, WINDOW_SIZE, MIN_SIZE),
-            wgpu_options: crate::shell::graphics_options(backends),
+            wgpu_options: crate::shell::graphics::options(attempt),
             persist_window: false,
             ..Default::default()
         };

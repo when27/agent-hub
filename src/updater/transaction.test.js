@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hash } from "./platform.js";
@@ -123,4 +124,153 @@ test("rollback tries again when a file or model backup is briefly in use", async
   });
   await modelTx.rollback();
   assert.equal(fs.readFileSync(model, "utf8"), "old model");
+});
+
+test("a failed write leaves no journal entry and removes folders it made", async (t) => {
+  const dir = fixture(t);
+  const state = join(dir, "state");
+  const file = join(dir, "changed.txt");
+  fs.writeFileSync(file, "changed");
+  const tx = new Transaction(state);
+  assert.throws(() => tx.write(file, "stale", "new"), /File changed during update/);
+  assert.equal(fs.readFileSync(file, "utf8"), "changed");
+  assert.equal(tx.entries.length, 0);
+  assert.equal(await tx.rollback(), 0);
+  assert.equal(fs.readFileSync(file, "utf8"), "changed");
+
+  const newFile = join(dir, "made", "deeper", "note.txt");
+  const openSync = fs.openSync;
+  t.mock.method(fs, "openSync", (target, ...rest) => {
+    if (String(target).startsWith(newFile)) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return openSync(target, ...rest);
+  });
+  assert.throws(() => tx.write(newFile, null, "hello"), /disk full/);
+  assert.equal(fs.existsSync(join(dir, "made")), false);
+  assert.equal(tx.entries.length, 0);
+  assert.equal(await tx.rollback(), 0);
+});
+
+test("rollback with a list keeps newer files, and without one stops before changing anything", async (t) => {
+  const dir = fixture(t);
+  const state = join(dir, "state");
+  const first = join(dir, "first.txt");
+  const second = join(dir, "second.txt");
+  const restored = join(dir, "restored.txt");
+  for (const file of [first, second, restored]) fs.writeFileSync(file, "old");
+  const tx = new Transaction(state);
+  tx.write(first, "old", "new");
+  tx.write(second, "old", "new");
+  tx.write(restored, "old", "new");
+  fs.writeFileSync(first, "newer first");
+  fs.writeFileSync(second, "newer second");
+  const kept = [];
+  assert.equal(await tx.rollback(false, kept), 1);
+  assert.deepEqual(kept.sort(), ["first.txt", "second.txt"]);
+  assert.equal(fs.readFileSync(first, "utf8"), "newer first");
+  assert.equal(fs.readFileSync(second, "utf8"), "newer second");
+  assert.equal(fs.readFileSync(restored, "utf8"), "old");
+
+  const strict = fixture(t);
+  const strictState = join(strict, "state");
+  const newer = join(strict, "newer.txt");
+  const other = join(strict, "other.txt");
+  fs.writeFileSync(newer, "old");
+  fs.writeFileSync(other, "old");
+  const strictTx = new Transaction(strictState);
+  strictTx.write(newer, "old", "new");
+  strictTx.write(other, "old", "new");
+  fs.writeFileSync(newer, "newer");
+  await assert.rejects(strictTx.rollback(), /Rollback paused to preserve newer changes in newer\.txt/);
+  assert.equal(fs.readFileSync(other, "utf8"), "new");
+  assert.equal(fs.readFileSync(newer, "utf8"), "newer");
+});
+
+test("a write whose temporary cleanup fails keeps its journal entry for rollback", async (t) => {
+  const dir = fixture(t);
+  const state = join(dir, "state");
+  const file = join(dir, "config.txt");
+  fs.writeFileSync(file, "old");
+  const rmSync = fs.rmSync;
+  let failed = false;
+  t.mock.method(fs, "rmSync", (target, options) => {
+    if (!failed && String(target).startsWith(file + ".")) {
+      failed = true;
+      throw Object.assign(new Error("temp in use"), { code: "EACCES" });
+    }
+    return rmSync(target, options);
+  });
+  const tx = new Transaction(state);
+  assert.throws(() => tx.write(file, "old", "new"), /temp in use/);
+  assert.equal(fs.readFileSync(file, "utf8"), "new");
+  assert.equal(tx.entries.length, 1);
+  const loaded = new Transaction(state).load();
+  assert.equal(loaded.entries.length, 1);
+  await loaded.rollback();
+  assert.equal(fs.readFileSync(file, "utf8"), "old");
+});
+
+test("rollback keeps a broken Claude file and restores others, and without a list stops first", async (t) => {
+  const before = JSON.stringify({ unrelated: "old" });
+  const after = JSON.stringify({ unrelated: "old", mcpServers: { "agent-hub": { command: "hub" } } }) + "\n";
+  const broken = '{"secret": "private-claude-content",';
+
+  const dir = fixture(t);
+  const state = join(dir, "state");
+  const claude = join(dir, ".claude.json");
+  const other = join(dir, "other.txt");
+  fs.writeFileSync(claude, before);
+  fs.writeFileSync(other, "old");
+  const tx = new Transaction(state);
+  tx.write(claude, before, after);
+  tx.write(other, "old", "new");
+  fs.writeFileSync(claude, broken);
+  const kept = [];
+  assert.equal(await tx.rollback(false, kept), 1);
+  assert.deepEqual(kept, [".claude.json"]);
+  assert.equal(fs.readFileSync(claude, "utf8"), broken);
+  assert.equal(fs.readFileSync(other, "utf8"), "old");
+
+  const strict = fixture(t);
+  const strictState = join(strict, "state");
+  const strictClaude = join(strict, ".claude.json");
+  const strictOther = join(strict, "other.txt");
+  fs.writeFileSync(strictClaude, before);
+  fs.writeFileSync(strictOther, "old");
+  const strictTx = new Transaction(strictState);
+  strictTx.write(strictClaude, before, after);
+  strictTx.write(strictOther, "old", "new");
+  fs.writeFileSync(strictClaude, broken);
+  await assert.rejects(strictTx.rollback(), (error) => {
+    assert.match(error.message, /not valid JSON/);
+    assert.equal(error.message.includes("private-claude-content"), false);
+    assert.equal(error.message.includes("unrelated"), false);
+    return true;
+  });
+  assert.equal(fs.readFileSync(strictOther, "utf8"), "new");
+  assert.equal(fs.readFileSync(strictClaude, "utf8"), broken);
+});
+
+test("rollback keeps changed or missing search indexes and restores other entries", async (t) => {
+  const dir = fixture(t);
+  const state = join(dir, "state");
+  const other = join(dir, "other.txt");
+  const index = join(dir, "index.sqlite");
+  const missing = join(dir, "missing.sqlite");
+  fs.writeFileSync(other, "old");
+  const db = new DatabaseSync(index);
+  db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
+  db.prepare("INSERT INTO meta(key,value) VALUES(?,?)").run("allow_large", "1");
+  db.close();
+  const tx = new Transaction(state);
+  tx.write(other, "old", "new");
+  tx.record({ kind: "index", file: index, add: { allow_large: "0" } });
+  tx.record({ kind: "index", file: missing, add: { allow_large: "0" } });
+  const kept = [];
+  assert.equal(await tx.rollback(false, kept), 1);
+  assert.deepEqual(kept, ["a search index", "a search index"]);
+  assert.equal(fs.readFileSync(other, "utf8"), "old");
+  const check = new DatabaseSync(index, { readOnly: true });
+  assert.equal(check.prepare("SELECT value FROM meta WHERE key=?").get("allow_large").value, "1");
+  check.close();
+  assert.equal(fs.existsSync(missing), false);
 });

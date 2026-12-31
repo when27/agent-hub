@@ -147,6 +147,31 @@ function baseFiles(overrides = {}) {
   };
 }
 
+/** The record of an installed app, as text. */
+function installRecord(overrides = {}) {
+  return JSON.stringify({
+    schema: 1,
+    id: "a".repeat(64),
+    version: "0.9.0",
+    commit: "unknown",
+    builtAt: "2026-01-01T00:00:00.000Z",
+    status: "complete",
+    files: {},
+    ...overrides,
+  });
+}
+
+function snapshotTree(dir, relative = "") {
+  const entries = {};
+  for (const name of fs.readdirSync(dir).sort()) {
+    const target = join(dir, name);
+    const key = relative ? relative + "/" + name : name;
+    if (fs.lstatSync(target).isDirectory()) Object.assign(entries, snapshotTree(target, key));
+    else entries[key] = hash(fs.readFileSync(target));
+  }
+  return entries;
+}
+
 test("fresh install writes files, marker and relative terminal command; rerun does nothing", (t) => {
   const { base, home } = baseFixture(t);
   const payload = makePayload(baseFiles({ "src/a.js": "hello\n" }));
@@ -676,13 +701,142 @@ test("an active installer lock is refused and a stale lock is recovered", (t) =>
   fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
   fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
   const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
-  const busy = runBootstrap(base, home, payload);
+  const busy = runBootstrap(base, home, payload, { AGENT_HUB_INSTALL_LOCK_WAIT_MS: "0" });
   assert.equal(busy.status, 1);
-  assert.match(busy.stderr, /running/i);
+  assert.equal(busy.stdout, "");
+  assert.equal(
+    busy.stderr,
+    "Another Agent Hub install is running. Wait for it to finish and run the launcher again. If no other launcher is open, delete " +
+      lock +
+      " first.\n",
+  );
   assert.ok(fs.existsSync(lock));
   fs.writeFileSync(lock, JSON.stringify({ pid: -1 }));
   ok(runBootstrap(base, home, payload));
   assert.equal(fs.existsSync(lock), false);
+});
+
+test("a launcher waiting for another prints one waiting line after two seconds", (t) => {
+  const { base, home } = baseFixture(t);
+  const lock = join(home, ".agent-hub", "install.lock");
+  fs.mkdirSync(join(home, ".agent-hub"), { recursive: true });
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+  const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
+  const busy = runBootstrap(base, home, payload, { AGENT_HUB_INSTALL_LOCK_WAIT_MS: "2500" });
+  assert.equal(busy.status, 1);
+  assert.equal(busy.stdout, "Another Agent Hub install is running. Waiting for it to finish...\n");
+  assert.match(busy.stderr, /If no other launcher is open, delete .*install\.lock first\./);
+  assert.ok(fs.existsSync(lock));
+});
+
+test("damaged installation records are repaired and keep user files and local data", (t) => {
+  const cases = [
+    ["truncated record", '{"schema":1,"id":"' + "a".repeat(64)],
+    ["empty record file", ""],
+    ["array record", JSON.stringify([])],
+    ["bad file hash", installRecord({ files: { "src/a.js": "not-a-hash" } })],
+    ["unsafe file path", installRecord({ files: { "../outside.js": "a".repeat(64) } })],
+  ];
+  for (const [label, markerText] of cases) {
+    const { base, home } = baseFixture(t);
+    const payload = makePayload(
+      baseFiles({
+        "src/a.js": "shipped new\n",
+        "agents.config.json": '{"shipped":2}\n',
+      }),
+      { version: "2.0.0", builtAt: "2026-02-01T00:00:00.000Z" },
+    );
+    const appDir = join(home, ".agent-hub", "app");
+    fs.mkdirSync(join(appDir, "local"), { recursive: true });
+    fs.mkdirSync(join(appDir, "src"), { recursive: true });
+    const localBytes = Buffer.from([0, 1, 2, 10, 13, 255]);
+    const userBytes = Buffer.from("keep my own file\r\n", "utf8");
+    const configBytes = Buffer.from('{"mine":true}\r\n', "utf8");
+    const oldShippedBytes = Buffer.from("I changed this shipped file\r\n", "utf8");
+    fs.writeFileSync(join(appDir, "local", "keep.txt"), localBytes);
+    fs.writeFileSync(join(appDir, "user.txt"), userBytes);
+    fs.writeFileSync(join(appDir, "src", "a.js"), oldShippedBytes);
+    fs.writeFileSync(join(appDir, "agents.config.json"), configBytes);
+    fs.writeFileSync(join(appDir, ".agent-hub-package.json"), markerText);
+    const result = ok(runBootstrap(base, home, payload));
+    const lines = result.stdout.trim().split("\n").filter(Boolean);
+    assert.equal(
+      lines[0],
+      "The installation record was damaged and is written again. Files that differ from this version are kept in local/replaced.",
+      label,
+    );
+    assert(lines.some((line) => line.includes("agents.config.json.new")), label);
+    assert(lines.some((line) => line.includes("local/replaced/unknown/src/a.js")), label);
+    assert.equal(fs.readFileSync(appFile(home, "src/a.js"), "utf8"), "shipped new\n", label);
+    assert(
+      fs.readFileSync(appFile(home, "local/replaced/unknown/src/a.js")).equals(oldShippedBytes),
+      label,
+    );
+    assert(fs.readFileSync(appFile(home, "local/keep.txt")).equals(localBytes), label);
+    assert(fs.readFileSync(appFile(home, "user.txt")).equals(userBytes), label);
+    assert(fs.readFileSync(appFile(home, "agents.config.json")).equals(configBytes), label);
+    assert.equal(
+      fs.readFileSync(appFile(home, "agents.config.json.new"), "utf8"),
+      '{"shipped":2}\n',
+      label,
+    );
+    assert.equal(readMarker(home).status, "complete", label);
+    assert.deepEqual(readMarker(home).files, payloadFiles(payload), label);
+    const before = snapshotTree(join(home, ".agent-hub"));
+    const second = ok(runBootstrap(base, home, payload));
+    assert.equal(second.stdout, "", label);
+    assert.equal(second.stderr, "", label);
+    assert.deepEqual(snapshotTree(join(home, ".agent-hub")), before, label);
+  }
+});
+
+test("an installation record from a newer launcher is refused and nothing changes", (t) => {
+  const { base, home } = baseFixture(t);
+  const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
+  const appDir = join(home, ".agent-hub", "app");
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(
+    join(appDir, ".agent-hub-package.json"),
+    installRecord({ schema: 2, version: "9.0.0" }),
+  );
+  const before = snapshotTree(join(home, ".agent-hub"));
+  const result = runBootstrap(base, home, payload);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(
+    result.stderr,
+    "This Agent Hub installation was made by a newer launcher. Download the latest launcher.\n",
+  );
+  assert.deepEqual(snapshotTree(join(home, ".agent-hub")), before);
+});
+
+test("an unreadable installation record tells the user to check permissions, not to delete the folder", (t) => {
+  const { base, home } = baseFixture(t);
+  const payload = makePayload(baseFiles({ "src/a.js": "a\n" }));
+  const appDir = join(home, ".agent-hub", "app");
+  const marker = join(appDir, ".agent-hub-package.json");
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(marker, installRecord());
+  const script = join(base, "unreadable-marker.mjs");
+  fs.writeFileSync(
+    script,
+    `import fs from "node:fs";
+const marker = ${JSON.stringify(marker)};
+const original = fs.readFileSync;
+fs.readFileSync = (target, ...rest) => {
+  if (target === marker) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+  return original(target, ...rest);
+};
+`,
+  );
+  const result = runBootstrap(base, home, payload, {
+    NODE_OPTIONS: "--import=" + pathToFileURL(script).href,
+  });
+  assert.equal(result.status, 1);
+  assert.equal(
+    result.stderr,
+    "Cannot read the Agent Hub installation record. Check folder permissions and run the launcher again.\n",
+  );
 });
 
 test("a launcher leaves an old lock to another one that is removing it, unless that one was stopped", async (t) => {

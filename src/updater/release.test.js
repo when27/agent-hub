@@ -85,6 +85,8 @@ test("release update stages packages, re-enters the new engine and recovers fail
     "autostart",
     "process-start",
     "own-connection",
+    "failure",
+    "actions",
   ]) {
     const file = "src/updater/" + name + ".js";
     write(file, fs.readFileSync(join(root, file), "utf8"));
@@ -140,7 +142,7 @@ test("release update stages packages, re-enters the new engine and recovers fail
   assert.equal(fs.readFileSync(marker, "utf8"), "previous dependencies");
   write(module, 'export function plan(){throw new Error("broken release")}');
   commit();
-  await assert.rejects(run("update"), /failed reconciliation/);
+  await assert.rejects(run("update"), /failed reconciliation\. Reverting update\. broken release/);
   assert.equal(git(work, "rev-parse", "HEAD"), before);
   assert.equal(fs.readFileSync(marker, "utf8"), "previous dependencies");
   fs.writeFileSync(join(work, "user.txt"), "keep");

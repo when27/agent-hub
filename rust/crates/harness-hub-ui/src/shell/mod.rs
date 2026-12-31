@@ -1,6 +1,7 @@
 //! Start-up of the window, and its state behind what [`crate::new_look`] draws.
 
 pub(crate) mod app;
+pub(crate) mod graphics;
 pub(crate) mod logic;
 pub(crate) mod presets;
 pub(crate) mod rea;
@@ -15,7 +16,6 @@ pub(crate) mod tests;
 pub(crate) use app::Loaded;
 
 use crate::{client, new_look};
-use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
 use eframe::{egui, wgpu};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -43,8 +43,8 @@ pub fn run() -> Result<(), String> {
     let handle = client::start(startup, deferred_wake(&wake_ctx))
         .map_err(|err| format!("Could not start the client: {err}"))?;
     let handle = Arc::new(Mutex::new(Some(handle)));
-    for &backends in backend_attempts(wgpu::Backends::from_env().is_some()) {
-        let mut graphics = graphics_options(backends);
+    for &attempt in graphics::attempts_from_env() {
+        let mut graphics = graphics::options(attempt);
         // Opt-in throughput measurement only. Normal windows follow the monitor refresh rate.
         if benchmark.is_some()
             && std::env::var_os("AGENT_HUB_WINDOW_UNCAPPED").is_some_and(|v| v == "1")
@@ -78,8 +78,9 @@ pub fn run() -> Result<(), String> {
                 ))
             }),
         );
-        if result.is_ok() {
-            return Ok(());
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => graphics::report_failure(attempt, &error),
         }
         // The window was created and failed later: another backend would not help.
         if handle.lock().map_or(true, |slot| slot.is_none()) {
@@ -87,20 +88,6 @@ pub fn run() -> Result<(), String> {
         }
     }
     Err("Could not open the window.".to_string())
-}
-
-/// Loading one Windows driver at a time saves memory. Respect WGPU_BACKEND when set.
-pub(crate) fn backend_attempts(chosen_by_env: bool) -> &'static [Option<wgpu::Backends>] {
-    use wgpu::Backends;
-    if cfg!(windows) && !chosen_by_env {
-        &[
-            Some(Backends::VULKAN),
-            Some(Backends::DX12),
-            Some(Backends::GL),
-        ]
-    } else {
-        &[None]
-    }
 }
 
 fn create_app(
@@ -114,6 +101,7 @@ fn create_app(
     if let Some(start) = benchmark {
         eprintln!("graphics ready: {} ms", start.elapsed().as_millis());
     }
+    graphics::report(cc);
     let ctx = cc.egui_ctx.clone();
     let _ = wake_ctx.set(ctx.clone());
     ctx.request_repaint();
@@ -205,28 +193,6 @@ pub(crate) fn deferred_wake(ctx: &Arc<OnceLock<egui::Context>>) -> Arc<dyn Fn() 
             ctx.request_repaint();
         }
     })
-}
-
-pub(crate) fn graphics_options(backends: Option<wgpu::Backends>) -> WgpuConfiguration {
-    let mut options = WgpuConfiguration::default();
-    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
-        if let Some(backends) = backends {
-            setup.instance_descriptor.backends = backends;
-        }
-        setup.power_preference =
-            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
-        let describe = Arc::clone(&setup.device_descriptor);
-        setup.device_descriptor = Arc::new(move |adapter| {
-            let mut descriptor = describe(adapter);
-            descriptor.required_limits.max_texture_dimension_2d = descriptor
-                .required_limits
-                .max_texture_dimension_2d
-                .max(adapter.limits().max_texture_dimension_2d);
-            descriptor.memory_hints = wgpu::MemoryHints::MemoryUsage;
-            descriptor
-        });
-    }
-    options
 }
 
 /// Largest first window size in points. The surface is made before the real texture limit and the

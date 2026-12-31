@@ -318,11 +318,20 @@ static class AgentHub {
             info.StandardErrorEncoding = Encoding.UTF8;
             using (Process process = Process.Start(info)) {
                 if (process == null) return false;
-                string output = process.StandardOutput.ReadToEnd().Trim();
-                if (!process.WaitForExit(5000)) {
+                // Read beside the wait: a program that hangs or writes a lot would otherwise never reach the time limit.
+                StringBuilder answer = new StringBuilder();
+                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+                    lock (answer) if (answer.Length < 1000) answer.AppendLine(e.Data);
+                };
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                // A virus scanner can take several seconds for the first start.
+                if (!process.WaitForExit(20000)) {
                     try { process.Kill(); } catch {}
                     return false;
                 }
+                process.WaitForExit(); // for the last lines
+                string output = answer.ToString().Trim();
                 if (process.ExitCode != 0) return false;
                 if (!output.StartsWith("v", StringComparison.Ordinal)) return false;
                 string rest = output.Substring(1);
@@ -748,7 +757,8 @@ static class AgentHub {
             }
             if (waited >= 600)
                 throw new InstallerException(
-                    "Another Agent Hub installer is installing Node.js. Wait for it to finish and run the launcher again.");
+                    "Another Agent Hub installer is installing Node.js. Wait for it to finish and run the launcher again. " +
+                    "If no other launcher is open, delete " + lockPath + " first.");
             waited++;
             Thread.Sleep(500);
         }
@@ -836,7 +846,13 @@ static class AgentHub {
                 Report(progress, isCancelled, "Downloading Node.js… 0%", 0);
                 archive = Path.Combine(temp, info.File);
                 string url = "https://nodejs.org/dist/v" + info.Version + "/" + info.File;
-                Download(url, archive, progress, isCancelled, registerCancel);
+                try {
+                    Download(url, archive, progress, isCancelled, registerCancel);
+                } catch (InstallerException) {
+                    // A connection that breaks once often works right after.
+                    try { File.Delete(archive); } catch {}
+                    Download(url, archive, progress, isCancelled, registerCancel);
+                }
                 Report(progress, isCancelled, "Verifying Node.js…", -1);
             }
             string actual = Sha256File(archive);
@@ -1001,6 +1017,9 @@ static class AgentHub {
             if (!Path.IsPathRooted(node) || !File.Exists(node))
                 throw new InstallerException(
                     "The Node path in AGENT_HUB_NODE was not found. Set it to Node.js 24 or newer, or clear it and run the launcher again.");
+            if (!NodeIs24(node))
+                throw new InstallerException(
+                    "The Node.js in AGENT_HUB_NODE is too old or does not start. Set it to Node.js 24 or newer, or clear it and run the launcher again.");
             plan.Node = node;
             if (checkout) {
                 plan.AppRoot = checkoutRoot;
@@ -1054,19 +1073,37 @@ static class AgentHub {
                 throw new InstallerException(
                     "Agent Hub could not start the manager. Run the launcher from a terminal and try again.");
             child.StandardInput.Close();
+            object errorLock = new object();
+            string lastError = null;
             child.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
                 if (e.Data != null && !gui) Console.Out.WriteLine(e.Data);
             };
             child.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
-                if (e.Data != null && !gui) Console.Error.WriteLine(e.Data);
+                if (e.Data == null) return;
+                if (!gui) {
+                    Console.Error.WriteLine(e.Data);
+                    return;
+                }
+                string line = e.Data.Trim();
+                if (line.Length > 300) line = line.Substring(0, 300);
+                if (line.Length == 0) return;
+                lock (errorLock) lastError = line;
             };
             child.BeginOutputReadLine();
             child.BeginErrorReadLine();
+            // Without a time limit, WaitForExit also waits until the asynchronous readers have finished.
             child.WaitForExit();
-            if (gui && child.ExitCode != 0)
+            if (gui && child.ExitCode != 0) {
+                string line;
+                lock (errorLock) line = lastError;
+                string message =
+                    "Agent Hub could not start the manager. Run the launcher from a terminal and run doctor for details.";
+                if (line != null)
+                    message = "Agent Hub could not start the manager." + Environment.NewLine + line;
                 MessageBox.Show(
-                    "Agent Hub could not start the manager. Run the launcher from a terminal and run doctor for details.",
+                    message,
                     "Agent Hub", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
             return child.ExitCode;
         }
     }

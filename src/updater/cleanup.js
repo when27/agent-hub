@@ -244,7 +244,11 @@ function protectedRuntimeNames(options, state) {
       if (!lstatOrNull(saved)) continue;
       const contents = readRegularText(saved);
       if (!contents) throw new Error("Cannot verify saved runtime references.");
-      addPath(JSON.parse(contents).nodeCommand);
+      try {
+        addPath(JSON.parse(contents).nodeCommand);
+      } catch {
+        throw new Error("Cannot verify saved runtime references.");
+      }
     }
   }
   addManifest(join(state.root, "packaging", "node-runtime.json"));

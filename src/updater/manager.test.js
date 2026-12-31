@@ -183,9 +183,116 @@ test("repair can recover a crashed transaction and competing updates are refused
   } finally {
     unlock();
   }
-  await assert.rejects(run("install"), /Interrupted/);
+  await assert.rejects(run("notifications", { setting: "on" }), /Interrupted/, "a small setting does not start a recovery");
+  const preview = await run("install", { dryRun: true });
+  assert.ok(preview.some((e) => e.message.startsWith("Interrupted transaction")));
+  assert.equal(read(file), "partial", "a dry run changes nothing");
+  const events = await run("repair");
+  assert.ok(events.some((e) => e.message === "Recovered interrupted transaction"));
+  assert.match(read(file), /^User instructions\n.*agent-hub:skills/s, "it takes the half step back and then does the whole repair");
+  assert.equal(fs.existsSync(join(dir, "pending")), false);
+});
+test("install and update go on by themselves after a run that was cut off", async (t) => {
+  const { claude, file, dir, run } = fixture(t);
+  for (const action of ["install", "update"]) {
+    fs.writeFileSync(file, "User instructions\n");
+    fs.mkdirSync(dir, { recursive: true });
+    new Transaction(dir).write(file, read(file), "partial");
+    const events = await run(action);
+    assert.ok(events.some((e) => e.message === "Recovered interrupted transaction"), action);
+    assert.match(read(file), /^User instructions\n.*agent-hub:skills/s, action);
+    assert.ok(JSON.parse(read(claude)).mcpServers["agent-hub"], action);
+  }
+});
+test("a file that changed after a crash is kept and does not block the next run", async (t) => {
+  const { file, dir, home, run } = fixture(t);
+  fs.mkdirSync(dir, { recursive: true });
+  const other = join(home, "other.txt");
+  fs.writeFileSync(other, "before");
+  const tx = new Transaction(dir);
+  tx.write(file, read(file), "partial");
+  tx.write(other, "before", "partial");
+  fs.writeFileSync(file, "My newer text\n");
+  const events = await run("repair");
+  const kept = events.filter((e) => /^Left /.test(e.message));
+  assert.deepEqual(kept.map((e) => [e.message, e.status]), [
+    ["Left CLAUDE.md as it is, because it changed since then.", "warning"],
+  ]);
+  assert.match(read(file), /^My newer text\n/);
+  assert.equal(read(other), "before", "the rest is taken back");
+  await run("doctor");
+
+  const failing = fixture(t);
+  fs.mkdirSync(failing.dir, { recursive: true });
+  new Transaction(failing.dir).write(failing.file, read(failing.file), "partial");
+  fs.writeFileSync(failing.file, "My newer secret text\n");
+  fs.writeFileSync(failing.claude, '{"secret": "private-claude-content');
+  await assert.rejects(failing.run("install"), (error) => {
+    assert.match(error.message, /Left as they are, because they changed meanwhile: CLAUDE\.md\.$/);
+    assert.equal(error.message.includes("My newer secret text"), false);
+    assert.equal(error.message.includes("private-claude-content"), false);
+    return true;
+  });
+  assert.equal(read(failing.file), "My newer secret text\n");
+});
+test("damaged notes of the manager are reported and written again", async (t) => {
+  const { dir, claude, run } = fixture(t);
+  await run("install");
+  const stateFile = join(dir, "state.json");
+  for (const text of [
+    '{"schema":1,"comp', "[]", "null", "\"text\"", "",
+    '{"components":null}', '{"selected":"codex"}',
+  ]) {
+    fs.writeFileSync(stateFile, text);
+    const warned = (events) => events.some((e) => e.status === "warning" && e.message.includes("notes were damaged"));
+    assert.ok(warned(await run("doctor")), text);
+    assert.ok(warned(await run("repair")), text);
+    assert.equal(JSON.parse(read(stateFile)).schema, 1, text);
+    assert.equal(warned(await run("doctor")), false, text);
+  }
+  assert.ok(JSON.parse(read(claude)).mcpServers["agent-hub"]);
+});
+test("a rollback waits until agent calls are finished", async (t) => {
+  const { dir, file, home, run } = fixture(t);
+  await run("install");
+  const installed = read(file);
+  const callNote = join(home, "run", process.ppid + "-1.json");
+  fs.mkdirSync(join(home, "run"));
+  fs.writeFileSync(callNote, "");
+  await assert.rejects(run("rollback"), /Agent calls in progress/);
+  await assert.rejects(run("rollback", { component: "skills" }), /Agent calls in progress/);
+  new Transaction(dir).write(file, installed, "partial");
+  await assert.rejects(run("repair"), /Agent calls in progress/);
+  assert.equal(read(file), "partial");
+  fs.rmSync(callNote);
   await run("repair");
-  assert.equal(read(file), "User instructions\n");
+  assert.equal(read(file), installed);
+});
+test("two hub folders do not change the settings of the agent apps at the same time", async (t) => {
+  const { dir, run } = fixture(t);
+  const unlock = lock(join(dir, "..")); // what the manager of another hub folder holds
+  try {
+    await assert.rejects(run("install"), /Another update is running/);
+    assert.equal(fs.existsSync(join(dir, "manager.lock")), false, "its own lock is free again");
+    await run("doctor");
+  } finally {
+    unlock();
+  }
+  await run("install");
+  assert.equal(fs.existsSync(join(dir, "..", "manager.lock")), false);
+});
+test("doctor says why the last run failed until one succeeds", async (t) => {
+  const { claude, run } = fixture(t);
+  const good = read(claude);
+  fs.writeFileSync(claude, '{"unrelated": "private fixture text');
+  await assert.rejects(run("install"));
+  const note = async () => (await run("doctor", { only: "codex" })).find((e) => e.message.startsWith("The last install stopped on"));
+  const failure = await note();
+  assert.equal(failure.status, "warning");
+  assert.ok(!failure.message.includes("private"), "a settings file can hold keys");
+  fs.writeFileSync(claude, good);
+  await run("install");
+  assert.equal(await note(), undefined);
 });
 test("a lock that a crash left behind does not block the manager for good", (t) => {
   const { dir } = fixture(t);
@@ -328,27 +435,47 @@ test("private runtime selection follows precedence and upgrades to a newer priva
   assert.equal(isPrivateRuntime(oldRuntime, home), true);
   assert.equal(isPrivateRuntime(saved, home), false);
   assert.equal(isPrivateRuntime(sibling, home), false);
+  const chosen = join(outside, "chosen.exe");
+  fs.writeFileSync(chosen, "");
   assert.equal(selectNodeCommand({
     requested: "C:\\requested\\node.exe",
+    chosen: undefined,
     saved,
     home,
     running: oldRuntime,
   }), "C:\\requested\\node.exe");
-  assert.equal(selectNodeCommand({ saved, home, running: oldRuntime }), saved);
-  assert.equal(selectNodeCommand({ saved: "node", home, running: oldRuntime }), oldRuntime);
-  assert.equal(selectNodeCommand({ saved: oldRuntime, home, running: newRuntime }), newRuntime);
+  assert.equal(selectNodeCommand({ chosen: undefined, saved, home, running: oldRuntime }), saved);
+  assert.equal(selectNodeCommand({ chosen: undefined, saved: "node", home, running: oldRuntime }), oldRuntime);
+  assert.equal(selectNodeCommand({ chosen: undefined, saved: oldRuntime, home, running: newRuntime }), newRuntime);
   assert.equal(selectNodeCommand({
+    chosen: undefined,
     saved: oldRuntime,
     home,
     running: saved,
     defaultCommand: "fallback-node",
   }), "fallback-node");
   assert.equal(selectNodeCommand({
+    chosen: undefined,
     saved: join(outside, "gone.exe"),
     home,
     running: saved,
     defaultCommand: "fallback-node",
   }), "fallback-node");
+  assert.equal(selectNodeCommand({ chosen, saved, home, running: oldRuntime }), chosen);
+  assert.equal(selectNodeCommand({
+    requested: "C:\\requested\\node.exe",
+    chosen,
+    saved,
+    home,
+    running: oldRuntime,
+  }), "C:\\requested\\node.exe");
+  assert.equal(selectNodeCommand({ chosen: join("relative", "node.exe"), saved, home, running: oldRuntime }), saved);
+  assert.equal(selectNodeCommand({
+    chosen: join(outside, "missing-chosen.exe"),
+    saved,
+    home,
+    running: oldRuntime,
+  }), saved);
   const link = join(outside, "home-link");
   try {
     fs.symlinkSync(home, link, process.platform === "win32" ? "junction" : "dir");

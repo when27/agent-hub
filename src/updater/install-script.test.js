@@ -139,6 +139,10 @@ function createFixture(t, tools) {
       "        File.AppendAllText(log, \"CWD=\" + Directory.GetCurrentDirectory() + \"\\nARGS=\" + string.Join(\"|\", args) + \"\\n\");",
       "      } catch {}",
       "    }",
+      "    if (args.Length > 0 && args[0] == \"--version\") {",
+      "      Console.WriteLine(\"v24.24.0\");",
+      "      return 0;",
+      "    }",
       "    if (args.Length > 0 && args[0].EndsWith(\"bootstrap.mjs\", StringComparison.OrdinalIgnoreCase)) {",
       "      string app = Path.Combine(home, \".agent-hub\", \"app\");",
       "      Directory.CreateDirectory(Path.Combine(app, \"bin\"));",
@@ -209,6 +213,7 @@ function createFixture(t, tools) {
     base,
     nodeDirName,
     nodeFile,
+    nodeExe,
     nodeZip,
     nodeSha,
     payloadArchive,
@@ -732,6 +737,155 @@ test("install.ps1 never removes the lock of an installer that took over while it
     fs.unlinkSync(lock);
     assert.equal(await ended, 0, printed);
   }));
+});
+
+for (const shell of ["Windows PowerShell", "PowerShell 7"])
+test(`install.ps1 uses AGENT_HUB_NODE and needs no Node.js archive in ${shell}`, (t) => {
+  const tools = windowsTools(t);
+  if (!tools) return;
+  if (shell === "PowerShell 7") {
+    tools.powershell = findPowerShell7();
+    if (!tools.powershell) return t.skip("PowerShell 7 is not installed.");
+  }
+  const fixture = createFixture(t, tools);
+  const home = join(fixture.base, "custom node home");
+  fs.mkdirSync(home, { recursive: true });
+  const log = join(fixture.base, "custom-node.log");
+  const scriptPath = writeInstallScript(
+    fixture,
+    { payloadSha: fixture.payloadSha, nodeFile: fixture.nodeFile, nodeSha: fixture.nodeSha },
+    fixture.base,
+  );
+  const env = makeEnvironment(fixture.base, home, {
+    AGENT_HUB_NODE: fixture.nodeExe,
+    AGENT_HUB_NODE_ARCHIVE: join(fixture.base, "missing-node.zip"),
+    AGENT_HUB_PAYLOAD_ARCHIVE: fixture.payloadArchive,
+    FAKE_NODE_LOG: log,
+  });
+  const result = runPowerShell(tools, fixture.base, scriptPath, ["install"], env, home);
+  assert.equal(result.status, 0, stripPipes(result.stderr) + result.stdout);
+  assert.match(result.stdout, /^installed\r?$/m);
+  const logText = fs.readFileSync(log, "utf8");
+  assert.match(logText, /ARGS=--version/);
+  assert.match(logText, /ARGS=.*updater\.js\|install/);
+  assert.equal(fs.existsSync(join(home, ".agent-hub", "runtime")), false);
+  assert.ok(fs.existsSync(join(home, ".agent-hub", "app", "bin", "updater.js")));
+});
+
+test("install.ps1 refuses a missing or relative AGENT_HUB_NODE path and writes nothing", (t) => {
+  const tools = windowsTools(t);
+  if (!tools) return;
+  const fixture = createFixture(t, tools);
+  for (const [label, value] of [
+    ["missing", join(fixture.base, "missing-node.exe")],
+    ["relative", "missing-node.exe"],
+  ]) {
+    const home = join(fixture.base, label + " node home");
+    fs.mkdirSync(home, { recursive: true });
+    const scriptPath = writeInstallScript(
+      fixture,
+      { payloadSha: fixture.payloadSha, nodeFile: fixture.nodeFile, nodeSha: fixture.nodeSha },
+      fixture.base,
+    );
+    const env = makeEnvironment(fixture.base, home, {
+      AGENT_HUB_NODE: value,
+      AGENT_HUB_NODE_ARCHIVE: fixture.nodeZip,
+      AGENT_HUB_PAYLOAD_ARCHIVE: fixture.payloadArchive,
+    });
+    const result = runPowerShell(tools, fixture.base, scriptPath, ["install"], env, home);
+    assert.notEqual(result.status, 0, label + " AGENT_HUB_NODE must fail");
+    assert.equal(
+      result.stdout.trim(),
+      "The Node path in AGENT_HUB_NODE was not found. Set it to Node.js 24 or newer, or clear it and run the installer again.",
+      label + ": " + result.stderr + result.stdout,
+    );
+    assert.doesNotMatch(result.stdout + result.stderr, /CategoryInfo/, "errors must be plain sentences");
+    assert.equal(fs.existsSync(join(home, ".agent-hub")), false, label + " wrote into the home folder");
+    assert.equal(
+      fs.readdirSync(join(fixture.base, "temp")).filter((name) => name.startsWith("agenthub-")).length,
+      0,
+      label + " wrote into the temp folder",
+    );
+  }
+});
+
+for (const shell of ["Windows PowerShell", "PowerShell 7"])
+test(`install.ps1 refuses a too old AGENT_HUB_NODE .cmd in ${shell}`, (t) => {
+  const tools = windowsTools(t);
+  if (!tools) return;
+  if (shell === "PowerShell 7") {
+    tools.powershell = findPowerShell7();
+    if (!tools.powershell) return t.skip("PowerShell 7 is not installed.");
+  }
+  const fixture = createFixture(t, tools);
+  const home = join(fixture.base, "old node home");
+  fs.mkdirSync(home, { recursive: true });
+  const oldNode = join(fixture.base, "old-node.cmd");
+  fs.writeFileSync(oldNode, "@echo v18.0.0\r\n");
+  const scriptPath = writeInstallScript(
+    fixture,
+    { payloadSha: fixture.payloadSha, nodeFile: fixture.nodeFile, nodeSha: fixture.nodeSha },
+    fixture.base,
+  );
+  const env = makeEnvironment(fixture.base, home, {
+    AGENT_HUB_NODE: oldNode,
+    AGENT_HUB_NODE_ARCHIVE: fixture.nodeZip,
+    AGENT_HUB_PAYLOAD_ARCHIVE: fixture.payloadArchive,
+  });
+  const result = runPowerShell(tools, fixture.base, scriptPath, ["install"], env, home);
+  assert.notEqual(result.status, 0, "an old AGENT_HUB_NODE must fail");
+  assert.equal(
+    result.stdout.trim(),
+    "The Node.js in AGENT_HUB_NODE is too old or does not start. Set it to Node.js 24 or newer, or clear it and run the installer again.",
+    result.stderr + result.stdout,
+  );
+  assert.doesNotMatch(result.stdout + result.stderr, /CategoryInfo/, "errors must be plain sentences");
+  assert.equal(fs.existsSync(join(home, ".agent-hub")), false, "the old Node wrote into the home folder");
+  assert.equal(
+    fs.readdirSync(join(fixture.base, "temp")).filter((name) => name.startsWith("agenthub-")).length,
+    0,
+    "the old Node wrote into the temp folder",
+  );
+});
+
+test("install.ps1 names the lock file when another installer holds it", (t) => {
+  const tools = windowsTools(t);
+  if (!tools) return;
+  const base = createBase(t);
+  const home = join(base, "locked home");
+  const lockFile = join(home, ".agent-hub", "runtime", ".install.lock");
+  fs.mkdirSync(join(home, ".agent-hub", "runtime"), { recursive: true });
+  fs.writeFileSync(lockFile, String(process.pid) + "\n");
+  const scriptPath = writeInstallScript(
+    {},
+    { payloadSha: hash("payload"), nodeFile: "node-v24.24.0-win-x64.zip", nodeSha: hash("node") },
+    base,
+  );
+  // Skipping the sleep keeps the 600 tries below a few seconds; the lock logic itself stays the same.
+  const wrapper = join(base, "lock-message-wrapper.ps1");
+  fs.writeFileSync(
+    wrapper,
+    [
+      "function Start-Sleep { param([int]$Milliseconds) }",
+      "& " + psQuote(scriptPath) + " install",
+      "exit $LASTEXITCODE",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const env = makeEnvironment(base, home, {});
+  const result = runPowerShell(tools, base, wrapper, [], env, home);
+  assert.notEqual(result.status, 0, "a live lock must fail");
+  const expected =
+    "Another Agent Hub installer is installing Node.js. Wait for it to finish and run the installer again. " +
+    "If no other installer is open, delete " + lockFile + " first.";
+  assert.ok(result.stdout.split(/\r?\n/).includes(expected), result.stderr + result.stdout);
+  assert.equal(fs.readFileSync(lockFile, "utf8"), String(process.pid) + "\n");
+  const launcher = fs.readFileSync(join(root, "packaging", "AgentHub.cs"), "utf8");
+  assert.ok(
+    launcher.includes('If no other launcher is open, delete " + lockPath + " first.'),
+    "the launcher lock message must name the lock file",
+  );
 });
 
 test("build-manager.js refuses missing or invalid --out arguments", (t) => {

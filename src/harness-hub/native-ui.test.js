@@ -7,6 +7,7 @@ import {
   chooseNativeUi, closeNativeUi, findNativeUi, launchNativeUi, nativeUiCandidates,
 } from "./native-ui.js";
 import { writeRuntimeMode } from "../runtime-mode.js";
+import { windowPaths } from "./protocol.js";
 
 test("native window lookup uses the packaged path or the explicit override", () => {
   assert.deepEqual(
@@ -342,4 +343,30 @@ test("a packaged window is used only from folders reached without a link", (t) =
   fs.chmodSync(join(hub, "native", "1.2.3", name), 0o755);
   assert.equal(chooseNativeUi({ hubRoot: hub, env: {} }), join(hub, "native", "1.2.3", name), "a real folder is used");
   assert.equal(fs.existsSync(join(real, name)), true, "removing the link leaves its target alone");
+});
+
+test("launchNativeUi sends what the window writes to stderr into the window log", (t) => {
+  const stateDir = fs.mkdtempSync(join(os.tmpdir(), "hub-native-ui-log-"));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true, maxRetries: 5 }));
+  const text = "graphics: Test Card through Vulkan, driver 1.2\n";
+  let logFd;
+  const result = launchNativeUi({
+    binary: "/opt/fake/harness-hub-ui",
+    port: 1234,
+    code: "c".repeat(32),
+    platform: "linux",
+    env: {},
+    testContext: true,
+    allowInTest: true,
+    logDir: stateDir,
+    spawnImpl(command, args, options) {
+      assert.deepEqual(options.stdio.slice(0, 2), ["pipe", "ignore"]);
+      logFd = options.stdio[2];
+      assert.equal(typeof logFd, "number", "the window gets the open log file as stderr");
+      fs.writeSync(logFd, text);
+      return { pid: 22, stdin: { on() {}, end() {} }, unref() {}, once() {} };
+    },
+  });
+  assert.equal(result.pid, 22);
+  assert.equal(fs.readFileSync(windowPaths(stateDir).log, "utf8"), text);
 });

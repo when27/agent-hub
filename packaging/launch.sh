@@ -190,6 +190,12 @@ findPayloadDir() {
   return 1
 }
 
+# Prints the major version number of the Node.js program in $1, or nothing when it does not start or says nothing readable.
+nodeMajor() {
+  nodeVersion=$("$1" --version 2>/dev/null) || return 0
+  printf '%s\n' "$nodeVersion" | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p' | head -n 1
+}
+
 nodeExe=""
 if [ -n "${AGENT_HUB_NODE:-}" ]; then
   case "$AGENT_HUB_NODE" in
@@ -212,11 +218,15 @@ if [ -n "${AGENT_HUB_NODE:-}" ]; then
       ;;
   esac
   nodeExe=$AGENT_HUB_NODE
+  major=$(nodeMajor "$nodeExe")
+  if [ -z "$major" ] || [ "$major" -lt 24 ]; then
+    fail "The Node.js in AGENT_HUB_NODE is too old or does not start. Set it to Node.js 24 or newer, or clear it and run the launcher again."
+  fi
 elif [ "$checkout" = "1" ] && command -v node >/dev/null 2>&1; then
-  nodeVersion=$(node --version 2>/dev/null || true)
-  major=$(printf '%s\n' "$nodeVersion" | sed -n 's/^v\([0-9][0-9]*\)\..*/\1/p')
+  nodePath=$(command -v node)
+  major=$(nodeMajor "$nodePath")
   if [ -n "$major" ] && [ "$major" -ge 24 ]; then
-    nodeExe=$(command -v node)
+    nodeExe=$nodePath
   fi
 fi
 
@@ -293,6 +303,7 @@ if [ -z "$nodeExe" ]; then
       lockWait=$((lockWait + 1))
     }
     lockWait=0
+    refused=0
     ownsLock=1
     # With -C the shell itself refuses an existing file, in one step. Do not use mkdir as the lock: in
     # recent Ubuntu versions it can succeed for two launchers at the same moment.
@@ -301,9 +312,21 @@ if [ -z "$nodeExe" ]; then
         ownsLock=0
         break
       fi
+      if [ ! -e "$wantLock" ]; then
+        # Its owner may have removed it just now. If it is still not there after several tries, the runtime
+        # folder itself refuses the lock file, for example because it is read-only or full.
+        if [ "$refused" -ge 10 ]; then
+          fail "Cannot write to the Agent Hub runtime folder. Check folder permissions and free disk space, then run the launcher again."
+        fi
+        refused=$((refused + 1))
+        sleep 0.1
+        continue
+      fi
+      refused=0
       holderPid=$(cat "$wantLock" 2>/dev/null || true)
       if [ -n "$holderPid" ]; then
-        if ! kill -0 "$holderPid" 2>/dev/null && [ "$lockWait" -lt 300 ]; then
+        # A lock older than 15 minutes is old even when its process number now belongs to another program, as on Windows.
+        if [ "$lockWait" -lt 300 ] && { ! kill -0 "$holderPid" 2>/dev/null || [ -n "$(find "$wantLock" -prune -mmin +15 2>/dev/null || true)" ]; }; then
           clearOldLock "$holderPid"
           continue
         fi
@@ -312,7 +335,7 @@ if [ -z "$nodeExe" ]; then
         continue
       fi
       if [ "$lockWait" -ge 300 ]; then
-        fail "Another Agent Hub launcher is installing Node.js. Wait for it to finish and run the launcher again."
+        fail "Another Agent Hub launcher is installing Node.js. Wait for it to finish and run the launcher again. If no other launcher is open, delete $wantLock first."
       fi
       lockWait=$((lockWait + 1))
       sleep 1
@@ -335,10 +358,11 @@ if [ -z "$nodeExe" ]; then
         archive="$tempDir/$file"
         url="https://nodejs.org/dist/v$version/$file"
         if command -v curl >/dev/null 2>&1; then
+          # Stop a download that makes no progress for a minute, but let a slow download that keeps moving finish.
           if [ "$darwinGui" = "1" ] || [ ! -t 2 ]; then
-            curl -fLsS --connect-timeout 30 -o "$archive" "$url" || fail "Agent Hub could not download Node.js. Check your internet connection and proxy settings, then run the launcher again."
+            curl -fLsS --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 2 -o "$archive" "$url" || fail "Agent Hub could not download Node.js. Check your internet connection and proxy settings, then run the launcher again."
           else
-            curl -fL --connect-timeout 30 -o "$archive" "$url" || fail "Agent Hub could not download Node.js. Check your internet connection and proxy settings, then run the launcher again."
+            curl -fL --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 2 -o "$archive" "$url" || fail "Agent Hub could not download Node.js. Check your internet connection and proxy settings, then run the launcher again."
           fi
         elif command -v wget >/dev/null 2>&1; then
           wget -q --timeout=30 -O "$archive" "$url" || fail "Agent Hub could not download Node.js. Check your internet connection and proxy settings, then run the launcher again."

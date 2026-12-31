@@ -9,6 +9,10 @@ import { payloadFileName, payloadSchema } from "./payload.js";
 const RELEASE_PREFIX = "https://github.com/when27/agent-hub/releases/download/";
 const MAX_PACKAGE_BYTES = 256 * 1024 * 1024;
 const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024;
+// A slow connection may take its time as long as something arrives.
+const DOWNLOAD_STALL_MS = 60_000;
+// The manager's lock is good for two hours, and one run downloads two files.
+const DOWNLOAD_LIMIT_MS = 30 * 60_000;
 
 export function releaseVersionFromTag(tag) {
   if (typeof tag !== "string" || !/^v?\d+(?:\.\d+)*$/.test(tag)) return null;
@@ -57,6 +61,65 @@ export function readReleasePackageMetadata(bytes) {
   };
 }
 
+/** The bytes behind an address that was checked before. Gives up when nothing arrives for `stallMs`. */
+async function fetchBytes({ url, maxBytes, fetchImpl, label, onProgress, stallMs }) {
+  const stalled = new AbortController();
+  const stallTimer = setTimeout(() => stalled.abort(), stallMs);
+  try {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        headers: { "User-Agent": "agent-hub" },
+        signal: AbortSignal.any([stalled.signal, AbortSignal.timeout(DOWNLOAD_LIMIT_MS)]),
+      });
+    } catch {
+      throw new Error(`Cannot download the ${label}. Check the internet connection.`);
+    }
+    if (!response || typeof response.status !== "number")
+      throw new Error(`Cannot download the ${label}. GitHub returned an unexpected response.`);
+    if (response.ok !== true && (response.status < 200 || response.status >= 300))
+      throw new Error(`Cannot download the ${label} (GitHub answered ${response.status}).`);
+    if (response.url && !/^https:\/\//i.test(response.url))
+      throw new Error(`The ${label} was not downloaded over HTTPS. Nothing was changed.`);
+    const lengthHeader = typeof response.headers?.get === "function" ? response.headers.get("content-length") : null;
+    const announcedBytes = Number(lengthHeader ?? NaN);
+    const totalBytes = Number.isFinite(announcedBytes) && announcedBytes > 0 ? announcedBytes : null;
+    if (announcedBytes > maxBytes)
+      throw new Error(`The ${label} package is unreasonably large. Nothing was changed.`);
+    const chunks = [];
+    let size = 0;
+    let lastProgressAt = 0;
+    let lastProgressPct = -1;
+    const notifyProgress = (force = false) => {
+      if (typeof onProgress !== "function") return;
+      const nowMs = Date.now();
+      const pct = totalBytes ? Math.min(100, Math.round((size / totalBytes) * 100)) : null;
+      if (!force && nowMs - lastProgressAt < 100 && (pct === null || pct - lastProgressPct < 2)) return;
+      lastProgressAt = nowMs;
+      if (pct !== null) lastProgressPct = pct;
+      try { onProgress({ loaded: size, total: totalBytes, percent: pct }); } catch { /* ignore */ }
+    };
+    notifyProgress(true);
+    try {
+      for await (const chunk of response.body) {
+        stallTimer.refresh();
+        size += chunk.byteLength;
+        if (size > maxBytes) break;
+        chunks.push(chunk);
+        notifyProgress(false);
+      }
+    } catch {
+      throw new Error(`Cannot download the ${label}. Check the internet connection.`);
+    }
+    if (size === 0 || size > maxBytes)
+      throw new Error(`The ${label} package is empty or unreasonably large. Nothing was changed.`);
+    notifyProgress(true);
+    return Buffer.concat(chunks, size);
+  } finally {
+    clearTimeout(stallTimer);
+  }
+}
+
 export async function downloadVerified({
   url,
   sha256,
@@ -64,6 +127,7 @@ export async function downloadVerified({
   fetch: fetchImpl = globalThis.fetch,
   label = "Agent Hub update",
   onProgress,
+  stallMs = DOWNLOAD_STALL_MS,
 } = {}) {
   if (
     typeof url !== "string" ||
@@ -76,58 +140,7 @@ export async function downloadVerified({
     throw new Error(`The ${label} package cannot be verified. Nothing was changed.`);
   if (typeof fetchImpl !== "function")
     throw new Error(`Cannot download the ${label}. Check the internet connection.`);
-  let response;
-  try {
-    response = await fetchImpl(url, {
-      headers: { "User-Agent": "agent-hub" },
-      signal: AbortSignal.timeout(120000),
-    });
-  } catch {
-    throw new Error(`Cannot download the ${label}. Check the internet connection.`);
-  }
-  if (!response || typeof response.status !== "number")
-    throw new Error(`Cannot download the ${label}. GitHub returned an unexpected response.`);
-  const success =
-    response.ok === true ||
-    (typeof response.status === "number" && response.status >= 200 && response.status < 300);
-  if (!success)
-    throw new Error(`Cannot download the ${label} (GitHub answered ${response.status}).`);
-  if (response.url && !/^https:\/\//i.test(response.url))
-    throw new Error(`The ${label} was not downloaded over HTTPS. Nothing was changed.`);
-  const lengthHeader = typeof response.headers?.get === "function" ? response.headers.get("content-length") : null;
-  const totalBytes = lengthHeader !== null && Number.isFinite(Number(lengthHeader)) && Number(lengthHeader) > 0
-    ? Number(lengthHeader)
-    : null;
-  if (lengthHeader !== null && Number(lengthHeader) > maxBytes)
-    throw new Error(`The ${label} package is unreasonably large. Nothing was changed.`);
-  const chunks = [];
-  let size = 0;
-  let lastProgressAt = 0;
-  let lastProgressPct = -1;
-  const notifyProgress = (force = false) => {
-    if (typeof onProgress !== "function") return;
-    const nowMs = Date.now();
-    const pct = totalBytes ? Math.min(100, Math.round((size / totalBytes) * 100)) : null;
-    if (!force && nowMs - lastProgressAt < 100 && (pct === null || pct - lastProgressPct < 2)) return;
-    lastProgressAt = nowMs;
-    if (pct !== null) lastProgressPct = pct;
-    try { onProgress({ loaded: size, total: totalBytes, percent: pct }); } catch { /* ignore */ }
-  };
-  notifyProgress(true);
-  try {
-    for await (const chunk of response.body) {
-      size += chunk.byteLength;
-      if (size > maxBytes) break;
-      chunks.push(chunk);
-      notifyProgress(false);
-    }
-  } catch {
-    throw new Error(`Cannot download the ${label}. Check the internet connection.`);
-  }
-  if (size === 0 || size > maxBytes)
-    throw new Error(`The ${label} package is empty or unreasonably large. Nothing was changed.`);
-  notifyProgress(true);
-  const bytes = Buffer.concat(chunks, size);
+  const bytes = await fetchBytes({ url, maxBytes, fetchImpl, label, onProgress, stallMs });
   if (hash(bytes) !== sha256)
     throw new Error(`The ${label} package failed its integrity check. Nothing was changed.`);
   return bytes;

@@ -10,6 +10,7 @@ import {
   formatGuiStatus,
   formatHubStatus,
 } from "../src/updater/status.js";
+import { failureText } from "../src/updater/failure.js";
 import { isRuntimeMode } from "../src/runtime-mode.js";
 
 function isCleanupItem(event) {
@@ -189,12 +190,7 @@ export async function main(args = process.argv.slice(2)) {
   try {
     await cli(args);
   } catch (error) {
-    console.error(
-      "Agent Hub:",
-      error instanceof SyntaxError
-        ? "Invalid configuration. Check file syntax."
-        : error.message.split("\n")[0].slice(0, 240),
-    );
+    console.error("Agent Hub:", failureText(error));
     process.exitCode = 1;
   }
 }

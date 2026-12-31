@@ -164,6 +164,22 @@ test("launch.sh resolves a relative AGENT_HUB_NODE before changing folder", opti
   assert.equal(result.stdout, "<doctor>\n");
 });
 
+for (const [what, script] of [
+  ["is too old", fakeNode.replace("v24.24.0", "v18.0.0")],
+  ["does not start", "#!/bin/sh\nexit 1\n"],
+])
+test(`launch.sh refuses AGENT_HUB_NODE that ${what}`, options, async (t) => {
+  const { base, start } = makeFixture(t);
+  const node = join(base, "fake node").replaceAll("\\", "/");
+  writeScript(node, script);
+  const result = await start(["doctor"], { AGENT_HUB_NODE: node });
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /The Node\.js in AGENT_HUB_NODE is too old or does not start\. Set it to Node\.js 24 or newer, or clear it and run the launcher again\./,
+  );
+});
+
 for (const mkdir of ["this system's mkdir", "a mkdir that is not atomic"])
 test(`launch.sh started several times at once installs one runtime and leaves no lock, with ${mkdir}`, options, async (t) => {
   const { tools, start, assertOnlyRuntime } = makeFixture(t);
@@ -184,6 +200,44 @@ test("launch.sh recovers from a launcher that was killed half-way", options, asy
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "<doctor>\n");
   assertOnlyRuntime();
+});
+
+test("launch.sh takes over a lock older than 15 minutes whose process number is still alive", options, async (t) => {
+  const { runtime, tools, start, assertOnlyRuntime } = makeFixture(t);
+  const owner = spawn(posix.shell, ["-c", "echo $$; read line"], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  t.after(() => owner.kill());
+  const pid = String(await new Promise((resolve) => owner.stdout.once("data", resolve))).trim();
+  fs.mkdirSync(runtime, { recursive: true });
+  const lock = join(runtime, ".install.lock");
+  fs.writeFileSync(lock, pid + "\n");
+  const old = new Date(Date.now() - 20 * 60_000);
+  fs.utimesSync(lock, old, old);
+  // A fake sleep keeps the old launcher's 300-round wait from taking minutes while it fails.
+  writeScript(join(tools, "sleep"), "#!/bin/sh\nexit 0\n");
+  const result = await start(["doctor"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "<doctor>\n");
+  assertOnlyRuntime();
+});
+
+test("launch.sh reports a runtime folder that refuses the lock instead of waiting for another launcher", options, async (t) => {
+  const { runtime, tools, start } = makeFixture(t);
+  fs.mkdirSync(runtime, { recursive: true });
+  try {
+    // A broken link at the lock path makes creating the lock fail without a lock file or folder being there.
+    fs.symlinkSync(join(runtime, "missing", "lock"), join(runtime, ".install.lock"), "file");
+  } catch (error) {
+    t.skip(`cannot make a lock that cannot be created: ${error.message}`);
+    return;
+  }
+  writeScript(join(tools, "sleep"), "#!/bin/sh\nexit 0\n");
+  const result = await start(["doctor"]);
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /Cannot write to the Agent Hub runtime folder\. Check folder permissions and free disk space, then run the launcher again\./,
+  );
+  assert.doesNotMatch(result.stderr, /Another Agent Hub launcher/);
 });
 
 for (const lock of ["999999999\n", ""])
@@ -273,4 +327,24 @@ test("launch.sh refuses a Node archive with the wrong checksum", options, async 
   assert.match(result.stderr, /checksum did not match/);
   assert.deepEqual(fs.readdirSync(runtime), []);
   assert.equal(fs.existsSync(join(home, ".agent-hub", "app")), false);
+});
+
+test("launch.sh asks curl to give up on a stalled download", options, async (t) => {
+  const { base, tools, start } = makeFixture(t);
+  const log = join(base, "curl arguments");
+  writeScript(join(tools, "curl"), `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_LOG"
+exit 1
+`);
+  const result = await start(["doctor"], { AGENT_HUB_NODE_ARCHIVE: "", CURL_LOG: log });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /could not download Node\.js/);
+  const args = fs.readFileSync(log, "utf8").trim().split(/\r?\n/);
+  const valueAfter = (flag) => args[args.indexOf(flag) + 1];
+  assert.ok(args.includes("--speed-limit"), `curl did not get --speed-limit: ${args.join(" ")}`);
+  assert.equal(valueAfter("--speed-limit"), "1024");
+  assert.ok(args.includes("--speed-time"), `curl did not get --speed-time: ${args.join(" ")}`);
+  assert.equal(valueAfter("--speed-time"), "60");
+  assert.ok(args.includes("--retry"), `curl did not get --retry: ${args.join(" ")}`);
+  assert.equal(valueAfter("--retry"), "2");
 });

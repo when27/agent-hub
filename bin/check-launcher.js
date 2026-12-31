@@ -105,8 +105,14 @@ try {
     assert.equal(detected.status, 0, detected.stderr);
     assert.match(detected.stdout, /agent-hub/);
     assert.equal(fs.existsSync(join(home, ".agent-hub", "app")), false);
+    // A double-click passes no arguments. A stand-in for Node.js notes what it is asked to start, so no window opens.
+    const node = join(home, "node.cmd");
+    fs.writeFileSync(node, '@if "%~1"=="--version" (echo v24.0.0) else (echo %* > "%~dp0started.txt")\r\n');
+    const clicked = runWith(launcher, { ...env, AGENT_HUB_NODE: node }, []);
+    assert.equal(clicked.status, 0, clicked.stderr);
+    assert.match(fs.readFileSync(join(home, "started.txt"), "utf8"), /bin\\updater\.js"? "?gui"?\s*$/);
   }
-  console.log("Launcher preview, install, doctor and uninstall passed.");
+  console.log("Launcher preview, install, doctor, uninstall and start without arguments passed.");
 } finally {
   fs.rmSync(home, { recursive: true, force: true, maxRetries: 10 });
 }

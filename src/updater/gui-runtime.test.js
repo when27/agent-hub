@@ -268,3 +268,56 @@ test("status reports native availability, config fallback, saved rust and enviro
   assert.equal(missing.runtimeMode.window.fallback, true);
   assert.equal(missing.runtimeMode.search.fallback, true);
 });
+
+test("GUI status shows progress with a percentage only for update", async (t) => {
+  const home = tempDir(t, "hub-gui-progress-home-");
+  const appRoot = tempDir(t, "hub-gui-progress-root-");
+  fs.writeFileSync(join(appRoot, "package.json"), JSON.stringify({ name: "agent-hub", version: "1.2.3" }));
+  const cases = [
+    {
+      action: "update",
+      stage: "Downloading Agent Hub 2.0.0…",
+      percent: 40,
+      expected: "Downloading Agent Hub 2.0.0… 40%",
+    },
+    { action: "install", stage: "Installing integrations", percent: 40, expected: "Installing integrations" },
+    { action: "repair", stage: "Repairing integrations", percent: 40, expected: "Repairing integrations" },
+  ];
+  for (const { action, stage, percent, expected } of cases) {
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    let started;
+    const startedPromise = new Promise((resolve) => {
+      started = resolve;
+    });
+    let runError;
+    const { url, server } = await launch(false, async (options, onProgress) => {
+      try {
+        assert.equal(options.action, action);
+        if (typeof onProgress !== "function") throw new Error("progress callback missing");
+        onProgress({ stage, percent });
+      } catch (error) {
+        runError = error;
+      }
+      started();
+      await gate;
+      return [];
+    }, false, { home, env: {}, root: appRoot, commandExists: () => false });
+    try {
+      const { origin, hash } = new URL(url);
+      const post = client(origin, "Bearer " + hash.slice(1));
+      const pending = post({ action });
+      await startedPromise;
+      assert.equal(runError, undefined, action);
+      const status = await (await post({ action: "status" })).json();
+      assert.equal(status.progress.step, expected, action);
+      release();
+      assert.equal((await pending).status, 200, action);
+    } finally {
+      release();
+      server.close();
+    }
+  }
+});

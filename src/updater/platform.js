@@ -263,6 +263,7 @@ export function isPrivateRuntime(path, home = realHome()) {
 }
 export function selectNodeCommand({
   requested,
+  chosen = process.env.AGENT_HUB_NODE,
   saved,
   home = realHome(),
   running = process.execPath,
@@ -270,6 +271,8 @@ export function selectNodeCommand({
   exists = fs.existsSync,
 } = {}) {
   if (requested) return requested;
+  // The launchers check it and start this program with it. The agent apps need its full path: it may not be on the PATH.
+  if (chosen && isAbsolute(chosen) && exists(chosen)) return chosen;
   if (saved && saved !== "node" && !isPrivateRuntime(saved, home) && exists(saved)) return saved;
   if (isPrivateRuntime(running, home)) return running;
   return defaultCommand;
@@ -315,18 +318,39 @@ export function findNpm(first = [], path = process.env.PATH) {
   }
   return candidates.find((file) => file?.endsWith("npm-cli.js") && fs.existsSync(file));
 }
+const NPM_FAILURES = [
+  [/^(?:ENOTFOUND|EAI_AGAIN|ECONN\w+|ETIMEDOUT|ENETUNREACH|ERR_SOCKET_TIMEOUT|E5\d\d)$/,
+    "npm could not reach its registry. Check the internet connection and proxy settings.", true],
+  [/^(?:EPERM|EBUSY|EACCES|ENOTEMPTY)$/, "A new file was in use, often by a virus scanner. Try again in a minute.", true],
+  [/^ENOSPC$/, "The disk is full.", false],
+];
+
+/** What npm's own error code means for the user, and whether a second try can help. */
+export function npmFailure(output) {
+  const code = /^npm (?:error|ERR!) code (\w+)\s*$/m.exec(output)?.[1] ?? "";
+  const [, text, canRetry] = NPM_FAILURES.find(([pattern]) => pattern.test(code)) ?? [];
+  const prefix = "Cannot stage pinned dependencies. ";
+  if (text) return { message: `${prefix}${text} (${code})`, canRetry };
+  return { message: `${prefix}Check npm, registry connectivity and disk space.${code ? ` (${code})` : ""}`, canRetry: false };
+}
+
 export function installModules(dir) {
   const npm = findNpm();
   const args = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
   const [command, ...params] = npm ? [process.execPath, npm, ...args] : ["npm", ...args];
-  const result = spawnSync(command, params, {
-    cwd: dir,
-    windowsHide: true,
-    stdio: "ignore",
-    timeout: 900000,
-  });
-  if (result.status !== 0)
-    throw new Error("Cannot stage pinned dependencies. Check npm, registry connectivity and disk space.");
+  for (let isRetry = false; ; isRetry = true) {
+    const result = spawnSync(command, params, {
+      cwd: dir,
+      windowsHide: true,
+      stdio: ["ignore", "ignore", "pipe"],
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 900000,
+    });
+    if (result.status === 0) return;
+    const { message, canRetry } = npmFailure(result.stderr ?? "");
+    if (isRetry || !canRetry) throw new Error(message);
+  }
 }
 export function notify() {
   const msg = "Agent Hub update available. Open the update manager.";

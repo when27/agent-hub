@@ -4,7 +4,9 @@ What's new in each version of Agent Hub, newest first.
 
 ## Unreleased
 
-Your agents can now find the tests that belong to a change, run just those, and repeat a failure after a fix.
+On Windows, the Harness Hub window no longer draws through Vulkan first, which seems to make some computers flicker. The installer and manager
+got a full check: they now recover by themselves from a run that was cut off, and tell you what went wrong. And your agents can now
+find the tests that belong to a change, run just those, and repeat a failure after a fix.
 
 ### Added
 
@@ -17,9 +19,29 @@ Your agents can now find the tests that belong to a change, run just those, and 
 
 - In a developer checkout, `doctor` and the manager now warn you when the native files belong to another version, and name the
   command that builds new ones. Before, a new version number quietly switched you to the slower search and the browser window.
+- On Windows, the Harness Hub window and the manager draw through Direct3D 12 first, and through Vulkan or OpenGL only when that
+  doesn't work. `agent-hub doctor` tells you which one is in use, and `WGPU_BACKEND` still picks one.
+- `install`, `update`, `repair` and `uninstall` go on by themselves after a run that was cut off. Before, you had to run `repair`,
+  which only took the half-done run back, and then start again.
+- The manager shows what it's doing while it installs or repairs, not only during an update.
+- When something goes wrong, the manager window tells you the reason. Before, it knew about 40 of them and answered everything else
+  with "Update failed". `agent-hub doctor` repeats the reason until a run succeeds.
 
 ### Fixed
 
+- The native window could flicker with black and white boxes on some computers, mostly ones with Intel graphics. Others who saw the
+  same got rid of it by leaving Vulkan, so the window now does that, too. If yours still flickers, set `WGPU_BACKEND` to `gl`.
+- A first install could fail at its last step and remove everything it had downloaded, because the new hub had only ten seconds
+  to answer. On a slow or busy computer it needs more, so it now gets two minutes. If it can't start, you see its own error.
+- One file that changed at the wrong moment could block `repair`, and with it every later install and update, for good. Such a
+  file is now left alone and named.
+- Damaged notes of the manager, or a damaged record of the installed files, no longer stop everything. They are written again.
+  The advice to delete the app folder, which holds your settings, is gone.
+- Downloads on a slow connection are no longer cut off after two minutes as long as something arrives, and npm gets a second try
+  when the network or a virus scanner got in the way.
+- `install.ps1` ignored `AGENT_HUB_NODE`. All launchers now use it, and say so when that Node.js is too old. The agent apps start
+  the hub with it, too, so it no longer has to be on the `PATH`.
+- Two hub folders on one computer could write the settings of the same agent app at the same moment.
 - When you delete the hub's folder while an agent still uses the hub, the folder stays gone. Before, it came back with a single
   file in it, the counts of how often each tool was used.
 

@@ -158,6 +158,12 @@ function parseClaude(text) {
 function claudeEntry(text) {
   return parseClaude(text).mcpServers?.["agent-hub"] ?? null;
 }
+/** Whether someone worked on the code since the update from Git that this entry describes. */
+function isSourceNewer(entry) {
+  const head = git(["rev-parse", "HEAD"]);
+  if (head === entry.before) return false;
+  return head !== entry.after || git(["status", "--porcelain"]) !== "" || git(["branch", "--show-current"]) !== "main";
+}
 // Backups can contain client configuration. Never print them or store them in the checkout.
 export class Transaction {
   constructor(dir) {
@@ -196,7 +202,7 @@ export class Transaction {
     const claude = basename(file) === ".claude.json";
     const snapshot = claude ? claudeEntry(before) : before;
     const createdDirs = before === null ? missingDirectories(file) : [];
-    this.record({
+    const entry = {
       kind: "file",
       file,
       claude,
@@ -205,10 +211,25 @@ export class Transaction {
       after: digest(after),
       installed: claude ? claudeEntry(after) : undefined,
       ...(createdDirs.length ? { createdDirs } : {}),
-    });
-    if (after !== null) return atomic(file, after, before);
-    if (read(file) !== before) throw new Error("File changed during update: " + basename(file));
-    retryWhileInUse(() => fs.unlinkSync(file));
+    };
+    this.record(entry);
+    try {
+      if (after !== null) return atomic(file, after, before);
+      if (read(file) !== before) throw new Error("File changed during update: " + basename(file));
+      retryWhileInUse(() => fs.unlinkSync(file));
+    } catch (error) {
+      // Usually nothing was written, and a record of it would make the recovery compare the file with a text that it never
+      // had. The file can be new, though, when only the clean-up after it failed.
+      if (after !== null && digest(read(file)) === entry.after) throw error;
+      removeEmptyDirs(createdDirs);
+      this.entries = this.entries.filter((item) => item !== entry);
+      try {
+        this.save();
+      } catch {
+        // The first error says more. The recovery sees by itself that this file was not changed.
+      }
+      throw error;
+    }
   }
   commit() {
     if (!this.entries.length) {
@@ -238,22 +259,44 @@ export class Transaction {
       /* A native package can remain locked until the client exits. */
     }
   }
-  async rollback(preview = false) {
+  /**
+   * Puts back what this transaction changed and returns how many changes that were. Something that changed again since then
+   * stops it before the first step. With `keepNewer`, a list, that part stays as it is and its name goes into the list.
+   */
+  async rollback(preview = false, keepNewer = null) {
     const actions = [];
-    const packagedUpdate = this.entries.some((item) => item.kind === "package");
+    const keep = (name, message) => {
+      if (!keepNewer) throw new Error(message);
+      keepNewer.push(name);
+    };
+    // Packages belong to the code: only an update from Git takes the code back, and then its packages, too.
+    const source = this.entries.find((item) => item.kind === "source");
+    const keepsCode = !source || isSourceNewer(source);
     for (const item of this.entries.slice().reverse()) {
       if (item.kind === "file") {
         const current = read(item.file);
         if (digest(current) === item.original) continue;
-        if (current !== null && !isUtf8File(item.file))
-          throw new Error("Rollback paused, because this file is no longer UTF-8 text: " + basename(item.file));
+        if (current !== null && !isUtf8File(item.file)) {
+          keep(basename(item.file), "Rollback paused, because this file is no longer UTF-8 text: " + basename(item.file));
+          continue;
+        }
         if (item.claude) {
-          const entry = claudeEntry(current);
+          let entry;
+          try {
+            entry = claudeEntry(current);
+          } catch {
+            keep(basename(item.file), "Rollback paused, because this file is not valid JSON: " + basename(item.file));
+            continue;
+          }
           if (isDeepStrictEqual(entry, item.before)) continue;
-          if (!isDeepStrictEqual(entry, item.installed))
-            throw new Error("Rollback paused to preserve newer Claude registration.");
-        } else if (digest(current) !== item.after)
-          throw new Error("Rollback paused to preserve newer changes in " + basename(item.file));
+          if (!isDeepStrictEqual(entry, item.installed)) {
+            keep(basename(item.file), "Rollback paused to preserve newer Claude registration.");
+            continue;
+          }
+        } else if (digest(current) !== item.after) {
+          keep(basename(item.file), "Rollback paused to preserve newer changes in " + basename(item.file));
+          continue;
+        }
         actions.push(() => {
           if (item.claude) {
             const cfg = parseClaude(current);
@@ -271,33 +314,34 @@ export class Transaction {
           } else atomic(item.file, item.before, current);
         });
       } else if (item.kind === "dependencies") {
-        // Keep dependencies matching the installed release, unless the swap was interrupted.
-        if (packagedUpdate && fs.existsSync(join(root, "node_modules"))) continue;
+        // Unless the swap was interrupted, they are there and checked.
+        if (keepsCode && fs.existsSync(join(root, "node_modules"))) continue;
         const stage = join(root, ".agent-hub-stage", this.id);
         const target = join(root, "node_modules"),
           previous = join(stage, "previous");
         checkPath(join(stage, "package.json"));
         if (item.existed && !fs.existsSync(previous)) continue;
-        const verify = () => {
+        const isNewer = () => {
           checkPath(join(target, ".package-lock.json"));
-          if (fs.existsSync(target) && packageIdentity(target) !== item.installed)
-            throw new Error("Rollback paused to preserve newer dependencies.");
+          return fs.existsSync(target) && packageIdentity(target) !== item.installed;
         };
-        verify();
+        const paused = "Rollback paused to preserve newer dependencies.";
+        if (isNewer()) {
+          keep("node_modules", paused);
+          continue;
+        }
         actions.push(() => {
-          verify();
+          if (isNewer()) throw new Error(paused);
           if (fs.existsSync(target))
             retryWhileInUse(() => fs.renameSync(target, join(stage, "replaced")));
           if (item.existed) retryWhileInUse(() => fs.renameSync(previous, target));
         });
       } else if (item.kind === "source") {
         if (git(["rev-parse", "HEAD"]) === item.before) continue;
-        if (
-          git(["rev-parse", "HEAD"]) !== item.after ||
-          git(["status", "--porcelain"]) !== "" ||
-          git(["branch", "--show-current"]) !== "main"
-        )
-          throw new Error("Source changed since update. Resolve local edits before rollback.");
+        if (isSourceNewer(item)) {
+          keep("the source code", "Source changed since update. Resolve local edits before rollback.");
+          continue;
+        }
         actions.push(() => {
           if (git(["reset", "--keep", item.before]) === null)
             throw new Error("Source rollback needs attention.");
@@ -308,7 +352,12 @@ export class Transaction {
         continue;
       } else if (item.kind === "index") {
         const { undoIndex } = await import("./indexes.js");
-        undoIndex(item, true);
+        try {
+          undoIndex(item, true);
+        } catch (error) {
+          keep("a search index", error.message);
+          continue;
+        }
         actions.push(() => undoIndex(item, false));
       } else if (item.kind === "model") {
         actions.push(() => {

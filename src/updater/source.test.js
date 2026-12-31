@@ -157,3 +157,32 @@ test("packaged update reports offline as a warning and lets local reconciliation
     /update package is missing or cannot be verified/,
   );
 });
+
+test("packaged release checks use package.json when the marker has no version", async (t) => {
+  const release = {
+    tag_name: "v0.5.0",
+    html_url: "https://github.com/when27/agent-hub/releases/tag/v0.5.0",
+  };
+  const base = packagedRoot(t, { commit: "abcdef1234567890" });
+  fs.writeFileSync(join(base, "package.json"), JSON.stringify({ name: "agent-hub", version: "0.4.0" }));
+  const result = await checkRelease({ cwd: base, fetch: async () => response(200, release) });
+  assert.equal(result.installed, "0.4.0");
+  assert.equal(result.available, true);
+  assert.equal(result.latest, "v0.5.0");
+});
+
+test("packaged release checks warn when no installed version is usable and do not blame GitHub", async (t) => {
+  const release = {
+    tag_name: "v0.5.0",
+    html_url: "https://github.com/when27/agent-hub/releases/tag/v0.5.0",
+  };
+  for (const pkg of [{ name: "agent-hub" }, { name: "agent-hub", version: "not a version" }]) {
+    const base = packagedRoot(t, { commit: "abcdef1234567890" });
+    fs.writeFileSync(join(base, "package.json"), JSON.stringify(pkg));
+    const result = await checkRelease({ cwd: base, fetch: async () => response(200, release) });
+    assert.equal(result.installed, "unknown");
+    assert.equal(result.available, false);
+    assert.match(result.warning, /^The installed version is not known/);
+    assert.equal(result.warning.includes("GitHub"), false);
+  }
+});

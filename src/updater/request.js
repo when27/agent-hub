@@ -1,6 +1,6 @@
 import { manage } from "./manager.js";
 import { installProgressWriter } from "./platform.js";
-import { requestErrorMessage } from "./request-error.js";
+import { failureText } from "./failure.js";
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
 try {
@@ -9,5 +9,5 @@ try {
   const events = await manage(options);
   process.stdout.write(JSON.stringify(events));
 } catch (error) {
-  process.stdout.write(JSON.stringify({ error: requestErrorMessage(error) }));
+  process.stdout.write(JSON.stringify({ error: failureText(error) }));
 }

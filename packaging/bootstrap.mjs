@@ -298,7 +298,13 @@ function isAlive(pid) {
 }
 
 // Copying the app takes a second or two, so a launcher that was started twice waits for its twin.
-const lockWaitMs = 15000;
+const lockWaitMs = 5 * 60 * 1000;
+
+// A slow disk can make one install take minutes; a script may shorten the wait, but malformed values are ignored.
+function configuredLockWaitMs() {
+  const value = process.env.AGENT_HUB_INSTALL_LOCK_WAIT_MS ?? "";
+  return /^\d+$/.test(value) ? Math.min(Number(value), lockWaitMs) : lockWaitMs;
+}
 
 /** Whether a launcher that is gone left this lock. */
 function isOldLock(lockPath) {
@@ -342,7 +348,9 @@ function acquireLock(home, base) {
   const lockPath = path.join(base, "install.lock");
   assertSafePath(home, lockPath, false);
   const value = JSON.stringify({ pid: process.pid, nonce: randomUUID() });
-  const deadline = Date.now() + lockWaitMs;
+  const waitStartedAt = Date.now();
+  const deadline = waitStartedAt + configuredLockWaitMs();
+  let announcedWait = false;
   let busyAttempts = 0;
   while (true) {
     try {
@@ -365,7 +373,15 @@ function acquireLock(home, base) {
         throw translateWriteError(error, lockPath);
       }
       if (Date.now() >= deadline)
-        fail("Another Agent Hub install is running. Wait for it to finish and run the launcher again.");
+        fail(
+          "Another Agent Hub install is running. Wait for it to finish and run the launcher again. If no other launcher is open, delete " +
+            lockPath +
+            " first.",
+        );
+      if (!announcedWait && Date.now() - waitStartedAt >= 2000) {
+        process.stdout.write("Another Agent Hub install is running. Waiting for it to finish...\n");
+        announcedWait = true;
+      }
       let isOld;
       try {
         if (isLink(lockPath))
@@ -391,6 +407,13 @@ function acquireLock(home, base) {
   }
 }
 
+function damagedMarker() {
+  process.stdout.write(
+    "The installation record was damaged and is written again. Files that differ from this version are kept in local/replaced.\n",
+  );
+  return { version: "unknown", status: "installing", files: {} };
+}
+
 function readMarker(markerPath) {
   let raw;
   try {
@@ -400,17 +423,18 @@ function readMarker(markerPath) {
     raw = fs.readFileSync(markerPath, "utf8");
   } catch (error) {
     if (error instanceof InstallError) throw error;
-    fail("Cannot read the Agent Hub installation record. Remove the .agent-hub app folder and run the launcher again.");
+    fail("Cannot read the Agent Hub installation record. Check folder permissions and run the launcher again.");
   }
   let marker;
   try {
     marker = JSON.parse(raw);
   } catch {
-    fail("The Agent Hub installation record is damaged. Remove the .agent-hub app folder and run the launcher again.");
+    return damagedMarker();
   }
+  if (!marker || typeof marker !== "object" || Array.isArray(marker)) return damagedMarker();
+  if (Number.isSafeInteger(marker.schema) && marker.schema > supportedSchema)
+    fail("This Agent Hub installation was made by a newer launcher. Download the latest launcher.");
   if (
-    !marker ||
-    typeof marker !== "object" ||
     marker.schema !== supportedSchema ||
     !["installing", "complete"].includes(marker.status) ||
     typeof marker.id !== "string" ||
@@ -420,13 +444,15 @@ function readMarker(markerPath) {
     typeof marker.files !== "object" ||
     Array.isArray(marker.files)
   )
-    fail("The Agent Hub installation record is damaged. Remove the .agent-hub app folder and run the launcher again.");
+    return damagedMarker();
   const files = {};
   for (const [relativePath, sha256] of Object.entries(marker.files)) {
-    if (!safeRelativePath(relativePath))
-      fail("The Agent Hub installation record is damaged. Remove the .agent-hub app folder and run the launcher again.");
-    if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256))
-      fail("The Agent Hub installation record is damaged. Remove the .agent-hub app folder and run the launcher again.");
+    if (
+      !safeRelativePath(relativePath) ||
+      typeof sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(sha256)
+    )
+      return damagedMarker();
     files[relativePath] = sha256;
   }
   return { ...marker, files };

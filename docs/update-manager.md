@@ -47,7 +47,7 @@ The manager can install, update, check and clean up Agent Hub. Here is what each
 | `update --local` | Keeps the current source. Useful for development, forks or after a manual pull. Repairs to dependencies and to enabled models can still need network access. |
 | `cleanup` | Lets you review old files and decide whether to remove them. Use `cleanup --dry-run` for a preview. |
 | `doctor` | Previews the current installation, reports drift and lists restart recommendations. Exit 2 means that there are pending changes or warnings, exit 1 that `doctor` itself could not run. With `--provider ollama` or `--provider lmstudio` it prints an [entry for DeepSeek Harness](configuration.md#deepseek-harness-model-discovery) with the models of that program. Add `--add` to write it into the headless profile, or pass `--profile desktop` for the desktop profile. Use `--dry-run` to preview the write; `agent-hub rollback` undoes it. |
-| `repair` | Recovers an interrupted change, or runs reconciliation from the current source. |
+| `repair` | Takes back a run that was cut off, then sets everything up again from the current source. |
 | `rollback` | Restores the latest saved transaction. Run with `--dry-run` first. |
 | `uninstall` | Removes managed configuration and hooks. Leaves programs, source, indexes, models, history and credentials in place. On an installed copy, delete `~/.agent-hub` afterward to remove private Node.js, app files, models, indexes and the local Gemini key. If you linked the CLI, run `npm unlink -g agent-hub` separately. |
 | `clients` / `clients install <ids>` | Lists agent CLIs and whether their command was found. Installs the clients you choose with winget or the vendor script. These changes are not recorded in the update journal. |
@@ -289,10 +289,17 @@ the same user profile. Anyone who can read both can recover the backed-up config
 Agent Hub registration from an existing Claude user file. It does not copy the local Gemini credential file into the
 journal.
 
-A failed apply tries to reverse its recorded changes. After an interruption, run `repair` to recover, then rerun the
-original command. Rollback checks for newer edits before restoring client files. If it reports a conflict, keep your
-edits and resolve that conflict first. Only the last saved transaction is available through `rollback`. Dependency
-snapshots live under `.agent-hub-stage/` beside the checkout. Keep them in place while recovery is pending.
+When a run fails, the manager takes its changes back. When a run was cut off, for example by a restart, just start it
+again: `install`, `update`, `repair` and `uninstall` first take back what was left half done and then do their work. A file
+that you changed in the meantime stays as it is, and the manager names it.
+
+`rollback` is stricter, because you ask for it by hand: it stops before the first step when a file has newer edits. Keep
+your edits and resolve that conflict first. Only the last run can be rolled back. The packages from before live under
+`.agent-hub-stage/` beside the checkout. Keep them in place until the recovery is done.
+
+`agent-hub doctor` tells you why the last run failed, until one succeeds. A lock keeps two managers from
+working at the same time, also in two hub folders, because both write the settings of the same agent apps. The lock of a manager
+that was cut off doesn't count, unless another program got its process number. Then it's freed after two hours.
 
 ## Platform launchers
 
@@ -323,7 +330,8 @@ because that closes the user's window. With `-File` it accepts the manager comma
 Control switched on.
 
 The executable and the script share `~/.agent-hub/runtime` and its `.install.lock` file. If you start several at once,
-they download Node.js once and the others wait.
+they download Node.js once and the others wait up to five minutes. After that they name the lock file, so that you can delete it
+when no other launcher is open. A slow download goes on as long as something arrives, and one that breaks off is tried once more.
 
 `AgentHub.exe` is a windowed program, so PowerShell shows its next prompt before the launcher's output appears. Use
 `~/.agent-hub/bin/agent-hub.cmd` in terminals and scripts. Keep the launcher in a normal folder such as Downloads. Some
@@ -410,7 +418,7 @@ An installed copy keeps all its files under your home folder, never AppData:
 | `~/.agent-hub/app/native/<version>/` | Native search addon and window program of that version |
 | `~/.agent-hub/bin/agent-hub` or `agent-hub.cmd` | Terminal command |
 | `~/.agent-hub/bin/Harness Hub.exe`, `Agent Hub Manager.exe` and `.json`; `~/Applications/Harness Hub.app` and `Agent Hub Manager.app`; `$XDG_DATA_HOME/agent-hub/app` and `$XDG_DATA_HOME/applications/agent-hub-*.desktop` | The [Harness Hub app](#harness-hub-app), its manager and their settings, when added (Windows, macOS or Linux) |
-| `~/.agent-hub/manager/<id>/` | Manager state and rollback snapshots |
+| `~/.agent-hub/manager/<id>/` | Manager state, rollback snapshots and why the last run failed |
 | `~/.agent-hub/manager/<id>/gui/<pid>-<random>.json` | Manager GUI presence heartbeat. Private details are removed. The file is removed on clean exit |
 
 Choose **Apply update** or run `agent-hub update`. Leave **Keep current source code** unchecked to receive a new
@@ -430,7 +438,8 @@ If copying the release is interrupted, run `agent-hub update` again to resume. I
 setup fails, close any clients holding dependencies open and run `agent-hub repair`. For packaged updates, `rollback`
 restores journaled integration changes and keeps the new app files and their dependencies.
 
-The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes.
+The installer updates `~/.agent-hub/app` file by file and keeps settings, models and indexes. If its record of the installed
+files is damaged, it writes a new one and saves every file that differs from the new version under `local/replaced/`.
 
 Settings are merged. When you changed `agents.config.json`, an update joins your file with the new one: your values
 stay, and new settings and changed defaults that you had not touched are taken over. The manager says how many changes
